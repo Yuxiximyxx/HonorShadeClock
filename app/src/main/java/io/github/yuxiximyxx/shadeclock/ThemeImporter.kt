@@ -240,6 +240,9 @@ object ThemeStore {
     // 一份（试验功能，不按主题记）；写戳记时下发到第 11/12 行。
     const val KEY_CARD_MODE = "card_mode"
     const val KEY_CARD_PROVIDER = "card_provider"
+    // 设备中心退出返回控制中心（v2.0.39）：全局一份、默认
+    // 开；写戳记时下发到第 13 行。
+    const val KEY_DEVICE_CENTER_BACK = "device_center_back"
 
     // ---- 垂直偏移按主题记（v2.0.21）----
     // v2.0.20 及以前偏移是全局一个值（KEY_OFFSET_DP），但各
@@ -463,10 +466,12 @@ object ThemeStore {
         val cardMode = prefs.getBoolean(KEY_CARD_MODE, true)
         val cardProvider = prefs.getString(KEY_CARD_PROVIDER, StampStore.DEFAULT_CARD_PROVIDER)
             ?: StampStore.DEFAULT_CARD_PROVIDER
+        // 设备中心退出返回控制中心（v2.0.39）：全局一份，下发到戳记第 13 行
+        val deviceCenterBack = prefs.getBoolean(KEY_DEVICE_CENTER_BACK, true)
         val content = StampStore.formatStamp(
             selected, System.currentTimeMillis(), heightMode, topStyle,
             showBackground, showWidgets, offsetDp, hideCarrier, offsetXDp,
-            weekdayMondayStart, cardMode, cardProvider,
+            weekdayMondayStart, cardMode, cardProvider, deviceCenterBack,
         )
         val bytes = content.toByteArray(Charsets.UTF_8)
         deleteOwnCandidates(context, STAMP_FILE_NAME)

@@ -31,6 +31,10 @@ import kotlin.math.roundToInt
  * 3. 隐藏运营商文字（CarrierHider，v2.0.8）：锁屏/控制中心/通知
  *    中心三处共用的 HwOperatorNameParentView 按开关（默认开，
  *    stamp 第 8 行）压 GONE，与覆盖层开关相互独立。
+ * 4. 设备中心退出返回控制中心（DeviceCenterReturn，v2.0.39）：
+ *    控制中心设备中心卡片展开是拉起外部 Activity 并收起
+ *    面板，退出原落桌面；hook 其拉起回调布防，目标任务
+ *    退出时重新展开控制中心。开关默认开，stamp 第 13 行。
  * 2. 放大（资源替换）：覆盖层关闭（原系统头部模式）时仍生效——
  *    handleInitPackageResources 里把 SystemUI 的
  *    dimen/notif_center_header_clock_text_size（默认 40dp）、
@@ -169,6 +173,11 @@ class ShadeClockHook : IXposedHookLoadPackage, IXposedHookInitPackageResources {
         HeaderOverlay.install(lpparam) { message -> diag(message) }
         // 隐藏运营商文字（v2.0.8）：与覆盖层相互独立，原头部模式下同样生效
         CarrierHider.install(lpparam) { message -> diag(message) }
+        // 设备中心退出返回控制中心（v2.0.39）：hook 控制中心
+        // 设备中心卡片的 startSuperDevice 拉起路径，展开时布
+        // 防、目标 Activity 任务退出时重新展开控制中心；与
+        // 覆盖层相互独立。
+        DeviceCenterReturn.install(lpparam) { message -> diag(message) }
         // 真卡片探针（v2.0.31）：只加日志、零行为改变，进程内只跑一次
         // v2.0.36：先把宿主类加载器交给探针（hostbind 反射加载
         // framework 隐藏类时多一条路），再触发 init 路径。

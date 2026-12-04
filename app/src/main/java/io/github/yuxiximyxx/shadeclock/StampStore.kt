@@ -15,7 +15,7 @@ import java.util.zip.ZipFile
  * （manifest.xml + 资产 + fonts/）在设置页迁移打包前仍可经
  * [themeEntry] 兜底读取。目录根放 .nomedia 兜底防图库扫描。
  *
- * stamp.txt 格式（12 行）：themeId / stamp / heightMode / topStyle /
+ * stamp.txt 格式（13 行）：themeId / stamp / heightMode / topStyle /
  * showBackground（1=画主题整幅背景图、0=不画，v2.0.3 加；旧 4 行
  * 文件缺此行时按 0 处理，与设置页开关默认关一致）/
  * showWidgets（1=画温度/风向/电量数据小模块、0=不画，v2.0.5 加；
@@ -39,7 +39,11 @@ import java.util.zip.ZipFile
  * 簇）/
  * cardProvider（头部卡片的 provider 组件，flatten 串
  * 「包名/类名」，v2.0.32 加；全局一份、设置页自选，
- * 缺行/空串时按默认的天气小卡处理）。前 10 行与旧版
+ * 缺行/空串时按默认的天气小卡处理）/
+ * deviceCenterBack（1=设备中心退出后返回控制中心、0=系统
+ * 原行为落桌面，v2.0.39 加；全局一份、设置页开关默认开，
+ * 旧 12 行文件缺此行时按 1 处理，与默认一致；只有明确
+ * 写 0 才是原行为）。前 10 行与旧版
  * 逐行同义，新行只追加在末尾——新旧两版交叉读写不串位。
  * SystemUI 侧每次覆盖层挂载与每秒 tick 比对文件 mtime 与内容，
  * 变了就重解析主题、重载位图——切换主题免强停系统界面。
@@ -122,6 +126,8 @@ object StampStore {
         val cardMode: Boolean = true,
         /** 头部卡片的 provider 组件 flatten 串；默认天气小卡（v2.0.32）。 */
         val cardProvider: String = DEFAULT_CARD_PROVIDER,
+        /** 设备中心退出后返回控制中心（而非落桌面）；默认 true（设置页开关默认开，v2.0.39）。 */
+        val deviceCenterBack: Boolean = true,
     )
 
     fun themeDir(id: String): File = File(THEMES_DIR, id)
@@ -167,6 +173,7 @@ object StampStore {
         weekdayMondayStart: Boolean = false,
         cardMode: Boolean = true,
         cardProvider: String = DEFAULT_CARD_PROVIDER,
+        deviceCenterBack: Boolean = true,
     ): String =
         "$themeId\n$stamp\n$heightMode\n$topStyle\n" +
             "${if (showBackground) 1 else 0}\n${if (showWidgets) 1 else 0}\n" +
@@ -175,7 +182,8 @@ object StampStore {
             "${offsetXDp.coerceIn(OFFSET_X_DP_MIN, OFFSET_X_DP_MAX)}\n" +
             "${if (weekdayMondayStart) 1 else 0}\n" +
             "${if (cardMode) 1 else 0}\n" +
-            "${cardProvider.ifEmpty { DEFAULT_CARD_PROVIDER }}\n"
+            "${cardProvider.ifEmpty { DEFAULT_CARD_PROVIDER }}\n" +
+            "${if (deviceCenterBack) 1 else 0}\n"
 
     // ---- 戳记多候选取胜（v2.0.19）----
     // 设置 App 经 MediaStore 写 stamp.txt：应用被卸载重装后，
@@ -228,6 +236,9 @@ object StampStore {
             // 第 12 行缺失/为空（同上）按默认天气小卡处理
             cardProvider = lines.getOrNull(11)
                 ?.takeIf { it.isNotEmpty() } ?: DEFAULT_CARD_PROVIDER,
+            // 第 13 行缺失（v2.0.38 及更旧 stamp）按开处理，与
+            // 设置页开关默认开一致；只有明确写 0 才是系统原行为
+            deviceCenterBack = lines.getOrNull(12) != "0",
         )
     }
 

@@ -216,6 +216,11 @@ private fun SettingsScreen() {
     var hideCarrier by remember {
         mutableStateOf(prefs.getBoolean(ThemeStore.KEY_HIDE_CARRIER, true))
     }
+    // 设备中心退出返回控制中心（v2.0.39）：全局一份、默认开，
+    // 经 stamp 第 13 行下发，SystemUI 侧免强停切换。
+    var deviceCenterBack by remember {
+        mutableStateOf(prefs.getBoolean(ThemeStore.KEY_DEVICE_CENTER_BACK, true))
+    }
     // 头部卡片（v2.0.32）：全局一份——模式开关默认开、默认
     // 选中天气小卡；选卡列表在「头部卡片」二级页按应用分组
     // 折叠展示，进页后在 IO 线程枚举一次全机 provider。
@@ -375,6 +380,12 @@ private fun SettingsScreen() {
     fun saveHideCarrier(value: Boolean) {
         hideCarrier = value
         prefs.edit().putBoolean(ThemeStore.KEY_HIDE_CARRIER, value).apply()
+        syncStamp()
+    }
+
+    fun saveDeviceCenterBack(value: Boolean) {
+        deviceCenterBack = value
+        prefs.edit().putBoolean(ThemeStore.KEY_DEVICE_CENTER_BACK, value).apply()
         syncStamp()
     }
 
@@ -689,6 +700,12 @@ private fun SettingsScreen() {
                                 checked = hideCarrier,
                                 onCheckedChange = { saveHideCarrier(it) },
                             )
+                            SuperSwitch(
+                                title = "设备中心退出返回控制中心",
+                                summary = "开：从控制中心打开设备中心后，按返回退出时重新打开控制中心（默认开）；关：退出直接回桌面（系统原行为）",
+                                checked = deviceCenterBack,
+                                onCheckedChange = { saveDeviceCenterBack(it) },
+                            )
                         }
                         SmallTitle(
                             text = "区域高度",
@@ -945,7 +962,7 @@ private fun SettingsScreen() {
                         ) {
                             Column {
                                 Text(
-                                    "切换主题、改区域高度、调垂直/左右偏移、开关锁屏主题样式、主题背景图与隐藏运营商文字：下次下拉通知栏即生效（约 1 秒内自动刷新），不用强停系统界面。",
+                                    "切换主题、改区域高度、调垂直/左右偏移、开关锁屏主题样式、主题背景图、隐藏运营商文字与设备中心退出返回控制中心：下次下拉通知栏即生效（约 1 秒内自动刷新），不用强停系统界面。",
                                     fontSize = 14.sp,
                                     color = MiuixTheme.colorScheme.onSurface,
                                 )
