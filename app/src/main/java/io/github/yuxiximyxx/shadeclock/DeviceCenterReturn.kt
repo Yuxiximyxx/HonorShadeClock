@@ -12,8 +12,8 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 
 /**
- * 设备中心退出返回控制中心（v2.0.39，小乐点名；新功能第 1 次
- * 迭代，先在独立版做、验通后再合进魔方）。
+ * 设备中心退出返回控制中心（v2.0.39 立项；新功能迭代，
+ * 先在独立版做、验通后再合进魔方）。
  *
  * 现象（小乐录屏）：控制中心里点「设备中心」展开后，按返回
  * 退出直接落到桌面，而不是像 WLAN 等磁贴那样回到控制中心。
@@ -39,7 +39,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
  *
  * 修法（全程只在 SystemUI 进程内，不碰其它磁贴）：
  * 1. hook 上述 startSuperDevice(FrameLayout, Intent)：开关
- *    开时记下目标包名并「布防」，打一行日志；
+ *    开时定出目标包名并「布防」，打一行日志；
  * 2. 布防期间主线程每 400ms 轮询任务列表（优先反射
  *    ActivityTaskManager.getTasks，兜底
  *    ActivityManager.getRunningTasks；字段一律反射读，
@@ -52,6 +52,31 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
  *    hiboard 进程内同款调用实证），打一行日志后撤防。
  *    按 Home 切走时任务还在、不会误触发；布防 15 分钟
  *    超时自动撤防。
+ *
+ * 第 2 次迭代（v2.0.40）定案与修法：
+ * - v2.0.39 真机日志（shadeclock_probe_0_ukex.log，
+ *   v2.0.39 会话、hook installed 在位、三次展开尝试齐全）
+ *   显示断点在布防第一环：真机传进来的 intent 是隐式
+ *   intent —— 只有 action=honor.action.control_home，
+ *   component 与 package 均为 null（另带 extras），v1 的
+ *   布防条件要求 intent 自带包名，三次全部走
+ *   「intent without package, not arming」、从未布防，
+ *   后面的轮询/重展开根本没机会跑。hook 命中与开关
+ *   下发均已由日志证伪无责（not arming 分支在开关
+ *   检查之后）。
+ * - 本版把「定包名」改成一条解析链：component →
+ *   package → PackageManager.resolveActivity（解析器/
+ *   选择器命中视为未定）→ extras 扫描（ComponentName
+ *   值、或能被 PackageManager 证实存在的包名字符串）。
+ *   展开时先无条件打一行 intent 全量转储（action/
+ *   component/package/flags/extras 键值摘要），下一轮
+ *   日志能直接看出定包走的是哪一环。
+ * - 解析链全空时降级「泛布防」：记下布防时刻的顶层
+ *   任务作基线，随后轮询中第一个换上来的非 SystemUI、
+ *   非基线的新顶层任务即捕获为设备中心任务（日志
+ *   device-center target captured via task stack），
+ *   之后走与定包名相同的退出判定。10 秒内无新顶层
+ *   任务出现则撤防并留日志。
  *
  * 开关：设置页「设备中心退出返回控制中心」默认开，经
  * stamp 第 13 行传值、免强停切换（读法与 CarrierHider
@@ -66,9 +91,11 @@ object DeviceCenterReturn {
     private const val POLL_MS = 400L
     private const val ARM_TIMEOUT_MS = 15 * 60 * 1000L
     private const val NEVER_SEEN_TIMEOUT_MS = 5_000L
+    private const val GENERIC_CAPTURE_TIMEOUT_MS = 10_000L
     private const val OFF_TOP_GRACE_MS = 10_000L
     private const val EXPAND_DELAY_MS = 200L
     private const val MAX_TASKS = 20
+    private const val SYSTEMUI_PKG = "com.android.systemui"
 
     private lateinit var logFn: (String) -> Unit
     private lateinit var hostClassLoader: ClassLoader
@@ -90,12 +117,17 @@ object DeviceCenterReturn {
     }
 
     // ---- 布防状态（只在主线程读写）----
+    private var armed = false
     private var armedPkg: String? = null
+    private var resolveVia: String = ""
     private var armedAtMs = 0L
     private var armedCtx: Context? = null
     private var seenTaskId = -1
     private var offTopSinceMs = 0L
     private var pollRunning = false
+    // 泛布防基线：布防时刻的顶层任务
+    private var baselineTopTaskId = -1
+    private var baselineTopPkg: String? = null
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam, log: (String) -> Unit) {
         logFn = log
@@ -128,33 +160,166 @@ object DeviceCenterReturn {
         }
     }
 
-    /** 设备中心展开（startSuperDevice 被调用）：开关开则布防。 */
+    /** 设备中心展开（startSuperDevice 被调用）：开关开则定包名并布防。 */
     private fun onExpand(param: XC_MethodHook.MethodHookParam) {
         val intent = param.args.getOrNull(1) as? Intent ?: return
-        if (!featureEnabled()) {
-            logFn("device-center expand seen, feature off, not arming: $intent")
-            return
-        }
-        val pkg = intent.component?.packageName ?: intent.`package`
-        if (pkg.isNullOrEmpty()) {
-            logFn("device-center expand: intent without package, not arming: $intent")
-            return
-        }
         val ctx = (param.args.getOrNull(0) as? View)?.context ?: appContext()
+        // 每次展开先无条件转储 intent 全貌，下一轮日志据此看清解析链走向
+        logFn(
+            "device-center expand: action=${intent.action} component=${intent.component} " +
+                "pkg=${intent.`package`} flags=0x${Integer.toHexString(intent.flags)} " +
+                "extras={${describeExtras(intent)}}"
+        )
+        if (!featureEnabled()) {
+            logFn("device-center expand seen, feature off, not arming")
+            return
+        }
         if (ctx == null) {
             logFn("device-center expand: no context available, not arming")
             return
         }
-        armedPkg = pkg
+        // 定包名解析链：component → package → resolveActivity → extras 扫描
+        var pkg: String? = intent.component?.packageName
+        var via = "component"
+        if (pkg.isNullOrEmpty()) {
+            pkg = intent.`package`
+            via = "package"
+        }
+        if (pkg.isNullOrEmpty()) {
+            pkg = pkgFromResolve(intent, ctx)
+            if (!pkg.isNullOrEmpty()) via = "resolve"
+        }
+        if (pkg.isNullOrEmpty()) {
+            val fromExtras = pkgFromExtras(intent, ctx)
+            if (fromExtras != null) {
+                pkg = fromExtras.first
+                via = fromExtras.second
+            }
+        }
+        armed = true
         armedAtMs = System.currentTimeMillis()
         armedCtx = ctx
         seenTaskId = -1
         offTopSinceMs = 0L
-        logFn(
-            "device-center expand: armed pkg=$pkg " +
-                "component=${intent.component?.flattenToShortString()} action=${intent.action}"
-        )
+        if (!pkg.isNullOrEmpty()) {
+            armedPkg = pkg
+            resolveVia = via
+            baselineTopTaskId = -1
+            baselineTopPkg = null
+            logFn("device-center expand: armed pkg=$pkg via=$via")
+        } else {
+            // 泛布防：记基线顶层任务，等轮询捕获新顶层任务
+            armedPkg = null
+            resolveVia = "generic"
+            val top = snapshotTasks(ctx)?.firstOrNull()
+            baselineTopTaskId = top?.taskId ?: -1
+            baselineTopPkg = top?.top?.packageName ?: top?.base?.packageName
+            logFn(
+                "device-center expand: no package resolved, armed generic; " +
+                    "baseline top task=$baselineTopTaskId pkg=$baselineTopPkg"
+            )
+        }
         startPolling()
+    }
+
+    /** extras 摘要（键=值类型/短值），仅供日志定案，截断防刷屏。 */
+    @Suppress("DEPRECATION")
+    private fun describeExtras(intent: Intent): String {
+        val extras = try {
+            intent.extras
+        } catch (t: Throwable) {
+            null
+        } ?: return "none"
+        val sb = StringBuilder()
+        try {
+            for (key in extras.keySet()) {
+                if (sb.isNotEmpty()) sb.append(", ")
+                val v = try {
+                    extras.get(key)
+                } catch (t: Throwable) {
+                    null
+                }
+                sb.append(key).append('=')
+                sb.append(
+                    when (v) {
+                        null -> "null"
+                        is ComponentName -> "Component(${v.flattenToShortString()})"
+                        is String -> "\"$v\""
+                        else -> v.javaClass.simpleName
+                    }
+                )
+                if (sb.length > 400) {
+                    sb.append(", ...")
+                    break
+                }
+            }
+        } catch (t: Throwable) {
+            sb.append("<dump failed: ${t.javaClass.simpleName}>")
+        }
+        return sb.toString()
+    }
+
+    /** 用 PackageManager 解析隐式 intent 的落点包名；命中解析器/选择器视为未定。 */
+    private fun pkgFromResolve(intent: Intent, ctx: Context): String? {
+        return try {
+            val ri = ctx.packageManager.resolveActivity(intent, 0) ?: return null
+            val ai = ri.activityInfo ?: return null
+            val clsName = ai.name ?: ""
+            if (clsName.contains("ResolverActivity") || clsName.contains("ChooserActivity")) {
+                logFn("device-center expand: resolveActivity hit resolver ($clsName), ignoring")
+                return null
+            }
+            val pkg = ai.packageName
+            logFn("device-center expand: resolveActivity -> $pkg/$clsName")
+            pkg
+        } catch (t: Throwable) {
+            logFn(
+                "device-center expand: resolveActivity failed: " +
+                    "${t.javaClass.name}: ${t.message}"
+            )
+            null
+        }
+    }
+
+    /** extras 里找目标包名：ComponentName 值，或能被 PM 证实存在的包名字符串。 */
+    @Suppress("DEPRECATION")
+    private fun pkgFromExtras(intent: Intent, ctx: Context): Pair<String, String>? {
+        val extras = try {
+            intent.extras
+        } catch (t: Throwable) {
+            null
+        } ?: return null
+        try {
+            for (key in extras.keySet()) {
+                val v = try {
+                    extras.get(key)
+                } catch (t: Throwable) {
+                    null
+                } ?: continue
+                when (v) {
+                    is ComponentName -> return v.packageName to "extras[$key]"
+                    is String -> if (looksLikeInstalledPackage(v, ctx)) {
+                        return v to "extras[$key]"
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            logFn("device-center expand: extras scan failed: ${t.javaClass.name}: ${t.message}")
+        }
+        return null
+    }
+
+    private fun looksLikeInstalledPackage(s: String, ctx: Context): Boolean {
+        if (!s.contains('.') || s.contains(' ') || s.contains('/') || s.contains(':')) {
+            return false
+        }
+        return try {
+            @Suppress("DEPRECATION")
+            ctx.packageManager.getPackageInfo(s, 0)
+            true
+        } catch (t: Throwable) {
+            false
+        }
     }
 
     private fun appContext(): Context? = try {
@@ -165,13 +330,17 @@ object DeviceCenterReturn {
     }
 
     private fun disarm(reason: String) {
-        if (armedPkg != null) {
+        if (armed) {
             logFn("device-center return: disarm ($reason)")
         }
+        armed = false
         armedPkg = null
         armedCtx = null
+        resolveVia = ""
         seenTaskId = -1
         offTopSinceMs = 0L
+        baselineTopTaskId = -1
+        baselineTopPkg = null
     }
 
     private fun startPolling() {
@@ -187,7 +356,7 @@ object DeviceCenterReturn {
             } catch (t: Throwable) {
                 logFn("device-center poll failed: ${t.javaClass.name}: ${t.message}")
             }
-            if (armedPkg != null) {
+            if (armed) {
                 handler.postDelayed(this, POLL_MS)
             } else {
                 pollRunning = false
@@ -267,7 +436,7 @@ object DeviceCenterReturn {
     }
 
     private fun pollOnce() {
-        val pkg = armedPkg ?: return
+        if (!armed) return
         val ctx = armedCtx ?: return
         val now = System.currentTimeMillis()
         if (now - armedAtMs > ARM_TIMEOUT_MS) {
@@ -275,12 +444,34 @@ object DeviceCenterReturn {
             return
         }
         val tasks = snapshotTasks(ctx) ?: return
+        var pkg = armedPkg
+        if (pkg == null) {
+            // 泛布防待捕获：第一个换上来的新顶层任务（非 SystemUI、非基线）即目标
+            val top = tasks.firstOrNull()
+            val topPkg = top?.top?.packageName ?: top?.base?.packageName
+            if (top != null && top.taskId != baselineTopTaskId &&
+                topPkg != null && topPkg != SYSTEMUI_PKG && topPkg != baselineTopPkg
+            ) {
+                armedPkg = topPkg
+                resolveVia = "taskstack"
+                pkg = topPkg
+                logFn(
+                    "device-center target captured via task stack: pkg=$topPkg " +
+                        "task=${top.taskId} top=${top.top?.flattenToShortString()}"
+                )
+            } else {
+                if (now - armedAtMs > GENERIC_CAPTURE_TIMEOUT_MS) {
+                    disarm("generic arm: no new top task appeared")
+                }
+                return
+            }
+        }
         val mine = tasks.firstOrNull { it.top?.packageName == pkg || it.base?.packageName == pkg }
         if (mine != null) {
             if (seenTaskId != mine.taskId) {
                 seenTaskId = mine.taskId
                 logFn(
-                    "device-center task seen: id=${mine.taskId} " +
+                    "device-center task seen: id=${mine.taskId} via=$resolveVia " +
                         "top=${mine.top?.flattenToShortString()}"
                 )
             }
