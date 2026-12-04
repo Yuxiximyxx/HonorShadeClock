@@ -24,8 +24,8 @@ android {
         applicationId = "io.github.yuxiximyxx.shadeclock"
         minSdk = 34   // Android 14 (MagicOS 8 起，与 MagicPods 一致)
         targetSdk = 35
-        versionCode = 50
-        versionName = "2.0.41"
+        versionCode = 51
+        versionName = "2.0.42"
     }
 
     signingConfigs {

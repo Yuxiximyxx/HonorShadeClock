@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.41-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.42-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.41-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.42-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,35 +68,36 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.41
-          name: HonorShadeClock 2.0.41 — 设备中心退出返回控制中心（第 3 次迭代：事件型信号，退出直达不露桌面）
+          tag_name: v2.0.42
+          name: HonorShadeClock 2.0.42 — 设备中心退出返回控制中心（第 4 次迭代：抢转场开始那一刻，消灭最后一闪）
           body: |
-            ## HonorShadeClock 2.0.41
+            ## HonorShadeClock 2.0.42
 
-            新功能第 3 次迭代（先在独立版做、验通后
+            新功能第 4 次迭代（先在独立版做、验通后
             再合进魔方）：设备中心退出返回控制中心。
             时钟头部、卡片、运营商隐藏等既有定版
             行为一律没动。
 
-            第 2 版的问题（真机日志 + 小乐反馈）：
-            回控制中心的链已全通，但时序晚了——
-            退出观测是每 400ms 轮询一次任务列表、
-            检出退出后还人为延迟 200ms 才展开
-            面板，最坏要等约 600ms，设备中心页的
-            退出转场早已播完、桌面完整露出来，
-            观感是「先到桌面再打开控制中心」。
+            第 3 版的问题（小乐真机反馈）：事件型
+            信号已通、延迟已压到最小，退出时还是
+            会闪一下桌面。根源：任务被移除的信号
+            到达时，页面退出转场已近完成、桌面
+            已经露出来了，再展开面板必然慢一拍。
 
-            本版改法（只改时序，退出判定不变）：
-            换事件型信号——hook 系统界面自己的
-            任务栈监听分发点（TaskStackChange-
-            Listeners$Impl.onTaskRemoved，本机
-            SystemUI 已核实存在），设备中心任务
-            被移除的那一刻立刻展开控制中心，让
-            面板展开动画与页面退出转场重叠，中间
-            不露桌面；轮询降为兜底（间隔缩到
-            150ms、检出后也不再人为延迟）。日志
-            新增一行 device-center timing，记录
-            退出信号到展开调用的耗时。
+            本版改法（再抢一个信号位）：把信号源
+            提前到设备中心页自己开始退出的那一
+            刻——模块作用域新增「控制中心」
+            （com.hihonor.controlcenter，设备中心
+            页就在这个应用里），装在该进程的发送
+            侧在设备中心页 onPause 且确认是真退出
+            （isFinishing）时，立刻发一条广播给
+            系统界面侧；系统界面侧正处于布防态就
+            校验后立即展开控制中心。这样面板展开
+            动画与页面退出转场全程重叠，目标是
+            桌面一帧不露。上一版的任务移除事件与
+            轮询两路兜底全部保留。日志 timing 行
+            新增 pause 路：耗时从广播发出算起
+            （含跨进程传递）。
 
             背景与定案（小乐录屏 + 本机 SystemUI 反
             编译逐环核实）：
@@ -117,32 +118,43 @@ jobs:
             1. hook 设备中心展开的拉起回调：展开时
                按解析链定出目标应用并布防（定不出
                则泛布防，盯新顶层任务）；
-            2. 设备中心的任务被移除（按返回关掉）
-               的那一刻，经任务移除事件立刻重新
-               展开控制中心面板（轮询检出为兜底），
-               落点与其它磁贴一致、且不露桌面；
-            3. 按 Home 切走不会误触发（任务还在）；
-               布防最长 15 分钟自动解除。
-            4. 设置页「显示与开关」新增开关「设备
-               中心退出返回控制中心」，默认开；关
-               掉即恢复系统原行为（退出落桌面）。
-               切换免强停系统界面。
+            2. 设备中心页一开始退出（onPause 且
+               isFinishing）就经广播通知系统界面
+               侧立刻展开控制中心，赶在退出转场
+               开始那一刻；任务移除事件、轮询检出
+               两路继续兜底。广播带时间戳校验，
+               过期或未布防一律不理；
+            3. 按 Home 切走、从设备中心里再跳别的
+               页面都不会误触发；布防最长 15 分钟
+               自动解除。
+            4. 设置页开关「设备中心退出返回控制
+               中心」不变，默认开；关掉即恢复系统
+               原行为（退出落桌面）。切换免强停
+               系统界面。
 
             验证方法：
-            1. 覆盖安装本版，点设置页里的「重启
-               系统界面」让新代码生效；
+            1. 覆盖安装本版；到 LSPosed 里为本
+               模块新勾上「控制中心」
+               （com.hihonor.controlcenter）作用
+               域，强停一次控制中心（或重启系统
+               界面后强停控制中心），再点设置页
+               里的「重启系统界面」让两侧新代码
+               都生效；
             2. 下拉控制中心 → 点设备中心展开 →
                按返回（或左上角箭头）退出：应直接
-               落进控制中心，中间不露桌面；
+               落进控制中心，中间一帧桌面都不露；
             3. 长按 WLAN 等其它磁贴展开详情、返回，
                行为应与原来一致（回控制中心）；
                从控制中心点设置齿轮等其它跳转，
-               退出行为不应受影响；
-            4. 若第 2 步仍露桌面或没回控制中心，
+               退出行为不应受影响；从设备中心里
+               点进某个设备的子页面再返回，应先
+               回到设备中心页、不会提前弹控制
+               中心；
+            4. 若第 2 步仍闪桌面或没回控制中心，
                回传 /sdcard/Download/shadeclock_
                probe.log（搜 device-center，看
-               timing 行是 event 还是 poll、耗时
-               多少）定案下一轮。
+               timing 行 signal 是不是 pause、
+               耗时多少）定案下一轮。
 
             关闭办法：设置里关掉上述开关即恢复原
             行为；在 LSPosed 里停用模块再重启一次
