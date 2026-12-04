@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.39-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.40-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.39-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.40-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,15 +68,31 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.39
-          name: HonorShadeClock 2.0.39 — 设备中心退出返回控制中心（新功能第 1 次迭代）
+          tag_name: v2.0.40
+          name: HonorShadeClock 2.0.40 — 设备中心退出返回控制中心（第 2 次迭代：隐式 intent 定包修复）
           body: |
-            ## HonorShadeClock 2.0.39
+            ## HonorShadeClock 2.0.40
 
-            新功能第 1 次迭代（先在独立版做、验通后再
-            合进魔方）：设备中心退出返回控制中心。
-            时钟头部、卡片、运营商隐藏等既有定版行为
-            一律没动。
+            新功能第 2 次迭代（先在独立版做、验通后
+            再合进魔方）：设备中心退出返回控制中心。
+            时钟头部、卡片、运营商隐藏等既有定版
+            行为一律没动。
+
+            第 1 版为什么没生效（真机日志定案）：
+            设备中心展开时传进来的 intent 是隐式
+            intent（只有 action、没有包名/组件名），
+            第 1 版的布防条件要求 intent 自带包名，
+            三次展开全部没布上防，盯任务与重展开
+            根本没机会执行。hook 命中与开关下发
+            经日志核实无责。
+
+            本版改法：定目标应用改为一条解析链
+            （组件名 → 包名 → 系统解析落点 →
+            extras 扫描），每次展开先把 intent
+            全貌记一行日志；解析全空时降级「泛
+            布防」——盯住展开后第一个换上来的新
+            顶层任务当作设备中心任务，退出判定
+            不变。
 
             背景与定案（小乐录屏 + 本机 SystemUI 反
             编译逐环核实）：
@@ -95,7 +111,8 @@ jobs:
 
             改法：
             1. hook 设备中心展开的拉起回调：展开时
-               记下目标应用并布防；
+               按解析链定出目标应用并布防（定不出
+               则泛布防，盯新顶层任务）；
             2. 布防期间盯任务列表，设备中心的任务
                退出（按返回关掉）后，重新展开控制
                中心面板，落点与其它磁贴一致；
