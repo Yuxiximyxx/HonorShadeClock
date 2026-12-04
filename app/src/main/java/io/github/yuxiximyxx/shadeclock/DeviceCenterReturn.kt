@@ -221,15 +221,16 @@ object DeviceCenterReturn {
                 if (method != null) {
                     // AIDL 代理类本身非 public，反射调用前先放开
                     method.isAccessible = true
-                    val args = method.parameterTypes.mapIndexed { idx, type ->
-                        when {
+                    val args = arrayOfNulls<Any>(method.parameterTypes.size)
+                    method.parameterTypes.forEachIndexed { idx, type ->
+                        args[idx] = when {
                             idx == 0 -> MAX_TASKS
                             type == Boolean::class.javaPrimitiveType -> false
                             type == Int::class.javaPrimitiveType -> 0
                             type == Long::class.javaPrimitiveType -> 0L
                             else -> null
                         }
-                    }.toTypedArray()
+                    }
                     @Suppress("UNCHECKED_CAST")
                     val raw = method.invoke(service, *args) as? List<*>
                     if (raw != null) return raw.mapNotNull { toSnapshot(it) }
