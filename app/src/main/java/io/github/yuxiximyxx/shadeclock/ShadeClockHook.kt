@@ -35,6 +35,10 @@ import kotlin.math.roundToInt
  *    控制中心设备中心卡片展开是拉起外部 Activity 并收起
  *    面板，退出原落桌面；hook 其拉起回调布防，目标任务
  *    退出时重新展开控制中心。开关默认开，stamp 第 13 行。
+ *    v2.0.42（第 4 次迭代）起另有最早信号发送侧
+ *    DeviceCenterPauseSignal 装在 com.hihonor.controlcenter
+ *    进程：设备中心页 onPause 且 isFinishing 时发显式广播
+ *    给 SystemUI 侧，赶在退出转场开始那一刻就展开面板。
  * 2. 放大（资源替换）：覆盖层关闭（原系统头部模式）时仍生效——
  *    handleInitPackageResources 里把 SystemUI 的
  *    dimen/notif_center_header_clock_text_size（默认 40dp）、
@@ -49,7 +53,9 @@ import kotlin.math.roundToInt
  * 诊断写 /sdcard/Download/shadeclock_probe.log（+ LSPosed 日志）。
  * 作用域：com.android.systemui（主体）+ com.hihonor.android.
  * launcher（v2.0.38 起仅只读探针 LauncherProbe，抓桌面宿主
- * 地面真值，零行为改变；见 AndroidManifest 的 xposedscope）。
+ * 地面真值，零行为改变）+ com.hihonor.controlcenter
+ * （v2.0.42 起仅 DeviceCenterPauseSignal 发送侧，见上；
+ * 见 AndroidManifest 的 xposedscope）。
  */
 class ShadeClockHook : IXposedHookLoadPackage, IXposedHookInitPackageResources {
 
@@ -57,6 +63,7 @@ class ShadeClockHook : IXposedHookLoadPackage, IXposedHookInitPackageResources {
         private const val TAG = "[ShadeClock]"
         private const val TARGET_PACKAGE = "com.android.systemui"
         private const val LAUNCHER_PACKAGE = "com.hihonor.android.launcher"
+        private const val CONTROLCENTER_PACKAGE = "com.hihonor.controlcenter"
         private val LOG_FILE = File("/sdcard/Download/shadeclock_probe.log")
 
         private const val CLOCK_DIMEN = "notif_center_header_clock_text_size"
@@ -165,6 +172,14 @@ class ShadeClockHook : IXposedHookLoadPackage, IXposedHookInitPackageResources {
         if (lpparam.packageName == LAUNCHER_PACKAGE) {
             diag("=== HonorShadeClock v${BuildConfig.VERSION_NAME} launcher probe loaded in $LAUNCHER_PACKAGE ===")
             LauncherProbe.install { message -> diag(message) }
+            return
+        }
+        // 控制中心进程（v2.0.42）：只装设备中心退出最早信号的
+        // 发送侧（目标页 onPause + isFinishing 时发广播给
+        // SystemUI），不挂任何 UI、不改控制中心行为。
+        if (lpparam.packageName == CONTROLCENTER_PACKAGE) {
+            diag("=== HonorShadeClock v${BuildConfig.VERSION_NAME} loaded in $CONTROLCENTER_PACKAGE ===")
+            DeviceCenterPauseSignal.install(lpparam) { message -> diag(message) }
             return
         }
         if (lpparam.packageName != TARGET_PACKAGE) return

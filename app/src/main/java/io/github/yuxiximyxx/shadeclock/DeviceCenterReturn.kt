@@ -1,8 +1,10 @@
 package io.github.yuxiximyxx.shadeclock
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -105,6 +107,36 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
  *   离顶层超 10 秒宽限后被移除视为用户已走开、不
  *   展开；布防 15 分钟超时撤防保留。
  *
+ * 第 4 次迭代（v2.0.42）定案与修法（再抢一个信号位）：
+ * - v2.0.41 真机反馈：事件路已通、延迟已压到最小，
+ *   退出时「还是会闪一下」桌面。根源：onTaskRemoved
+ *   触发时页面退出转场已近完成、桌面已经露出来了，
+ *   再展开面板必然慢一拍——信号必须来自设备中心页
+ *   自己开始 finish 的瞬间，而不是任务被移除时。
+ * - 本版新增最早信号（主路）：模块作用域新增
+ *   com.hihonor.controlcenter（目标已由 v2.0.40 日志
+ *   定死：设备中心页是该包的
+ *   com.hihonor.controlviewnew.NewControlHomeActivity，
+ *   armed via=resolve）。该进程内的发送侧
+ *   DeviceCenterPauseSignal 在目标页 onPause 且
+ *   isFinishing() 为真时立刻发显式广播（setPackage
+ *   到 SystemUI，带发送时刻 ts 与一次性 nonce）；
+ *   本侧在首次布防时懒注册导出接收器，收到后校验
+ *   布防态与 ts 新鲜度（ts 不早于布防时刻 1 秒、
+ *   不晚于当下 1 秒），合格即走 fireExit(source=
+ *   "pause") 立刻展开——面板展开动画与页面退出
+ *   转场全程重叠，目标桌面一帧不露。timing 行的
+ *   pause 路耗时从广播发出算起（含跨进程传递）。
+ * - 防误触：isFinishing 为假一律不发（发送侧把
+ *   关）；广播过期/未布防一律不理；布防后 5 秒内
+ *   轮询始终没见过目标任务、却收到 pause 信号的，
+ *   视为可疑（多半是用户早已走开后在最近任务里
+ *   划掉）不予受理；fireExit 内的离顶层宽限判定
+ *   对 pause 路同样生效（信号到达时页面尚在顶层，
+ *   offTopFor=0 正常通过）。
+ * - 事件（onTaskRemoved）与轮询两路兜底全部保留，
+ *   三路共用 fireExit 与同一套防误触语义。
+ *
  * 开关：设置页「设备中心退出返回控制中心」默认开，经
  * stamp 第 13 行传值、免强停切换（读法与 CarrierHider
  * 的 mtime 缓存同款）。全路径 try-catch，只写日志，绝不
@@ -158,6 +190,9 @@ object DeviceCenterReturn {
     // 泛布防基线：布防时刻的顶层任务
     private var baselineTopTaskId = -1
     private var baselineTopPkg: String? = null
+
+    // 第 4 次迭代：pause 广播接收器是否已懒注册（进程生命周期内一次）
+    private var signalReceiverRegistered = false
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam, log: (String) -> Unit) {
         logFn = log
@@ -273,7 +308,85 @@ object DeviceCenterReturn {
         )
         expandControlCenter(ctx)
         val deltaMs = System.currentTimeMillis() - signalAtMs
-        logFn("device-center timing: signal=$source -> expand call in ${deltaMs}ms")
+        val transitNote = if (source == "pause") {
+            " (from broadcast send, cross-process transit included)"
+        } else {
+            ""
+        }
+        logFn("device-center timing: signal=$source -> expand call in ${deltaMs}ms$transitNote")
+    }
+
+    /**
+     * 第 4 次迭代的最早信号接收侧：首次布防时用应用级
+     * Context 懒注册一次导出接收器，接控制中心进程里
+     * DeviceCenterPauseSignal 发来的显式广播（目标页
+     * onPause + isFinishing 的那一刻发出）。注册失败只
+     * 记一行，事件/轮询两路兜底不受影响。
+     */
+    private fun ensureSignalReceiver(ctx: Context) {
+        if (signalReceiverRegistered) return
+        try {
+            val appCtx = ctx.applicationContext ?: ctx
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    try {
+                        val ts = intent?.getLongExtra(DeviceCenterSignal.EXTRA_TS, 0L) ?: 0L
+                        val nonce = intent?.getLongExtra(DeviceCenterSignal.EXTRA_NONCE, 0L) ?: 0L
+                        handler.post { onPauseSignal(ts, nonce) }
+                    } catch (t: Throwable) {
+                        // 接收入口绝不外抛，丢这一路还有事件/轮询兜底
+                    }
+                }
+            }
+            appCtx.registerReceiver(
+                receiver,
+                IntentFilter(DeviceCenterSignal.ACTION),
+                Context.RECEIVER_EXPORTED,
+            )
+            signalReceiverRegistered = true
+            logFn("device-center return: pause-signal receiver registered")
+        } catch (t: Throwable) {
+            logFn(
+                "device-center return: pause-signal receiver register failed: " +
+                    "${t.javaClass.name}: ${t.message}"
+            )
+        }
+    }
+
+    /**
+     * pause 信号受理（主线程）：必须处于布防态、ts 在
+     * 布防期内（不早于布防时刻 1 秒、不晚于当下 1 秒），
+     * 且不是「轮询 5 秒都没见过目标任务」的可疑迟到
+     * 信号；合格即走共用退出判定 source="pause"，信号
+     * 时刻取广播发出时刻，timing 含跨进程传递耗时。
+     */
+    private fun onPauseSignal(ts: Long, nonce: Long) {
+        if (!armed) {
+            logFn("device-center pause signal ignored: not armed (nonce=$nonce)")
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (ts <= 0L || ts < armedAtMs - 1_000L || ts > now + 1_000L) {
+            logFn(
+                "device-center pause signal ignored: stale ts=$ts " +
+                    "armedAt=$armedAtMs now=$now (nonce=$nonce)"
+            )
+            return
+        }
+        if (seenTaskId == -1 && now - armedAtMs > NEVER_SEEN_TIMEOUT_MS) {
+            logFn(
+                "device-center pause signal ignored: target task never seen " +
+                    "in ${NEVER_SEEN_TIMEOUT_MS}ms (nonce=$nonce)"
+            )
+            return
+        }
+        logFn("device-center pause signal accepted (nonce=$nonce), firing exit")
+        fireExit(
+            source = "pause",
+            signalAtMs = ts,
+            goneTaskId = seenTaskId,
+            topNow = "device-center page finishing (pause signal)",
+        )
     }
 
     /** 设备中心展开（startSuperDevice 被调用）：开关开则定包名并布防。 */
@@ -335,6 +448,7 @@ object DeviceCenterReturn {
                     "baseline top task=$baselineTopTaskId pkg=$baselineTopPkg"
             )
         }
+        ensureSignalReceiver(ctx)
         startPolling()
     }
 

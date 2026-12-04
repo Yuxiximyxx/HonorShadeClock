@@ -702,7 +702,7 @@ private fun SettingsScreen() {
                             )
                             SuperSwitch(
                                 title = "设备中心退出返回控制中心",
-                                summary = "开：从控制中心打开设备中心后，按返回退出时重新打开控制中心（默认开）；关：退出直接回桌面（系统原行为）",
+                                summary = "开：从控制中心打开设备中心后，按返回退出时直接回到控制中心、不露桌面（默认开）；关：退出直接回桌面（系统原行为）。需在 LSPosed 里为本模块勾选控制中心作用域，勾完强停一次控制中心",
                                 checked = deviceCenterBack,
                                 onCheckedChange = { saveDeviceCenterBack(it) },
                             )

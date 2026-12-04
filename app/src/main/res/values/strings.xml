@@ -4,9 +4,13 @@
 
     <!-- 作用域：SystemUI（通知中心时钟所在进程）+ 启动器
          （v2.0.38 起：桌面卡片地面真值只读探针 LauncherProbe，
-         只记日志、零行为改变；小乐需在 LSPosed 里多勾启动器） -->
+         只记日志、零行为改变；小乐需在 LSPosed 里多勾启动器）
+         + 控制中心 com.hihonor.controlcenter（v2.0.42 起：
+         设备中心退出最早信号的发送侧 DeviceCenterPauseSignal，
+         小乐需在 LSPosed 里多勾控制中心、勾完强停一次控制中心） -->
     <string-array name="xposedscope">
         <item>com.android.systemui</item>
         <item>com.hihonor.android.launcher</item>
+        <item>com.hihonor.controlcenter</item>
     </string-array>
 </resources>
