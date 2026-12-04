@@ -78,6 +78,33 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage
  *   之后走与定包名相同的退出判定。10 秒内无新顶层
  *   任务出现则撤防并留日志。
  *
+ * 第 3 次迭代（v2.0.41）定案与修法（只改时序，不改判定）：
+ * - v2.0.40 真机日志（shadeclock_probe_0_gaoz.log）显示
+ *   回面板链已全通（armed via=resolve → task seen →
+ *   exited → expandSettingsPanel called），但小乐反馈
+ *   「先到桌面再打开控制中心」：v2 的退出观测是 400ms
+ *   轮询任务消失 + 200ms 人为延迟，任务消失后最坏再等
+ *   约 600ms 才发出展开调用，而设备中心页的退出转场
+ *   早已结束、桌面完整露出来了，闪烁肉眼可见。
+ *   （注：探针日志行本身不带墙钟时间戳，间隔只能按
+ *   机制上界对齐：400ms 轮询 + 200ms 延迟。）
+ * - 本版换事件型信号：本机 SystemUI dex 已核实存在
+ *   com.android.systemui.shared.system.
+ *   TaskStackChangeListeners$Impl（extends
+ *   android.app.TaskStackListener），其
+ *   onTaskRemoved(int) 是 ATMS 在任务被移除那一刻的
+ *   回调分发点。hook 它：被盯的 taskId 被移除 →
+ *   立刻（无延迟）走与轮询相同的退出判定并调
+ *   expandSettingsPanel，让面板展开动画与页面退出
+ *   转场重叠，桌面不露出来。信号到展开调用的耗时
+ *   打一行 device-center timing 日志。
+ * - 轮询保留作兜底（事件 hook 装不上、或 Impl 未向
+ *   ATMS 注册收不到回调时），间隔 400→150ms，且
+ *   轮询检出退出时也去掉 200ms 延迟、直接展开。
+ * - 防误触语义不变：按 Home 切走任务还在、不触发；
+ *   离顶层超 10 秒宽限后被移除视为用户已走开、不
+ *   展开；布防 15 分钟超时撤防保留。
+ *
  * 开关：设置页「设备中心退出返回控制中心」默认开，经
  * stamp 第 13 行传值、免强停切换（读法与 CarrierHider
  * 的 mtime 缓存同款）。全路径 try-catch，只写日志，绝不
@@ -88,12 +115,15 @@ object DeviceCenterReturn {
     private const val LISTENER_CLASS_NAME =
         "com.android.systemui.superdevice.SuperDevicePanelController\$3\$1"
 
-    private const val POLL_MS = 400L
+    private const val TASK_LISTENERS_IMPL_CLASS_NAME =
+        "com.android.systemui.shared.system.TaskStackChangeListeners\$Impl"
+
+    // 第 3 次迭代：轮询降为兜底，间隔 400→150ms；退出检出不再人为延迟
+    private const val POLL_MS = 150L
     private const val ARM_TIMEOUT_MS = 15 * 60 * 1000L
     private const val NEVER_SEEN_TIMEOUT_MS = 5_000L
     private const val GENERIC_CAPTURE_TIMEOUT_MS = 10_000L
     private const val OFF_TOP_GRACE_MS = 10_000L
-    private const val EXPAND_DELAY_MS = 200L
     private const val MAX_TASKS = 20
     private const val SYSTEMUI_PKG = "com.android.systemui"
 
@@ -158,6 +188,92 @@ object DeviceCenterReturn {
         } catch (t: Throwable) {
             logFn("device-center return install failed: ${t.javaClass.name}: ${t.message}")
         }
+        installTaskRemovedHook()
+    }
+
+    /**
+     * 第 3 次迭代的事件型退出信号：hook SystemUI 自己的
+     * TaskStackChangeListeners$Impl.onTaskRemoved(int)
+     * （本机 dex 已核实存在，签名 (I)V）。ATMS 在任务被
+     * 移除那一刻回调到这里，比轮询发现「任务没了」早
+     * 一个轮询周期以上。回调在 binder 线程，只取
+     * taskId 与信号时刻、post 回主线程处理（状态只在
+     * 主线程读写）。hook 装不上时只记一行，轮询兜底。
+     */
+    private fun installTaskRemovedHook() {
+        try {
+            val cls = XposedHelpers.findClassIfExists(
+                TASK_LISTENERS_IMPL_CLASS_NAME, hostClassLoader
+            )
+            if (cls == null) {
+                logFn("device-center return: TaskStackChangeListeners\$Impl not found, event signal unavailable, polling only")
+                return
+            }
+            XposedHelpers.findAndHookMethod(
+                cls, "onTaskRemoved", Int::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            val taskId = param.args.getOrNull(0) as? Int ?: return
+                            val signalAtMs = System.currentTimeMillis()
+                            handler.post { onTaskRemovedSignal(taskId, signalAtMs) }
+                        } catch (t: Throwable) {
+                            // 事件入口绝不外抛，只丢这一路信号，轮询仍在
+                        }
+                    }
+                }
+            )
+            logFn("device-center return: task-removed event hook installed (TaskStackChangeListeners\$Impl)")
+        } catch (t: Throwable) {
+            logFn("device-center return: task-removed event hook failed: ${t.javaClass.name}: ${t.message}, polling only")
+        }
+    }
+
+    /** 任务被移除事件（主线程）：被盯的任务刚退出 → 立即走退出判定，无人为延迟。 */
+    private fun onTaskRemovedSignal(taskId: Int, signalAtMs: Long) {
+        if (!armed) return
+        if (seenTaskId != -1) {
+            if (taskId == seenTaskId) {
+                fireExit(source = "event", signalAtMs = signalAtMs, goneTaskId = taskId)
+            }
+            return
+        }
+        // 任务还没被轮询看到就已移除（极快退出）：定包已知且该包任务
+        // 确已不在列表里，才把这次移除事件当作它的退出
+        val pkg = armedPkg ?: return
+        val ctx = armedCtx ?: return
+        val tasks = snapshotTasks(ctx) ?: return
+        val mine = tasks.firstOrNull { it.top?.packageName == pkg || it.base?.packageName == pkg }
+        if (mine == null) {
+            fireExit(
+                source = "event",
+                signalAtMs = signalAtMs,
+                goneTaskId = taskId,
+                topNow = tasks.firstOrNull()?.top?.flattenToShortString(),
+            )
+        }
+    }
+
+    /**
+     * 退出判定与展开（事件/轮询共用）：离顶层在宽限内才展开，
+     * 展开调用紧贴信号、无延迟，并打一行 signal→调用 耗时。
+     */
+    private fun fireExit(source: String, signalAtMs: Long, goneTaskId: Int, topNow: String? = null) {
+        val ctx = armedCtx ?: return
+        val now = System.currentTimeMillis()
+        val offTopFor = if (offTopSinceMs == 0L) 0L else now - offTopSinceMs
+        if (offTopFor > OFF_TOP_GRACE_MS) {
+            disarm("task $goneTaskId removed after ${offTopFor}ms off-top, treating as user moved on")
+            return
+        }
+        disarm("task $goneTaskId exited")
+        logFn(
+            "device-center exited (task=$goneTaskId, topNow=$topNow, signal=$source), " +
+                "re-expanding control center"
+        )
+        expandControlCenter(ctx)
+        val deltaMs = System.currentTimeMillis() - signalAtMs
+        logFn("device-center timing: signal=$source -> expand call in ${deltaMs}ms")
     }
 
     /** 设备中心展开（startSuperDevice 被调用）：开关开则定包名并布防。 */
@@ -490,19 +606,15 @@ object DeviceCenterReturn {
             }
             return
         }
-        val offTopFor = if (offTopSinceMs == 0L) 0L else now - offTopSinceMs
-        val goneTaskId = seenTaskId
-        if (offTopFor <= OFF_TOP_GRACE_MS) {
-            val topNow = tasks.firstOrNull()?.top?.flattenToShortString()
-            disarm("task $goneTaskId exited")
-            logFn(
-                "device-center exited (task=$goneTaskId, topNow=$topNow), " +
-                    "re-expanding control center"
-            )
-            handler.postDelayed({ expandControlCenter(ctx) }, EXPAND_DELAY_MS)
-        } else {
-            disarm("task $goneTaskId removed after ${offTopFor}ms off-top, treating as user moved on")
-        }
+        // 轮询检出退出（兜底路径）：同样无延迟，走共用判定；
+        // signal 时刻记检出当下，耗时即检出→调用的本地开销，
+        // 真正的滞后在轮询间隔本身（见文件头第 3 次迭代注）
+        fireExit(
+            source = "poll",
+            signalAtMs = now,
+            goneTaskId = seenTaskId,
+            topNow = tasks.firstOrNull()?.top?.flattenToShortString(),
+        )
     }
 
     /** 重新展开控制中心：StatusBarManager.expandSettingsPanel（MagicOS 上即控制中心）。 */
