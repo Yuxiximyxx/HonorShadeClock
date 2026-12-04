@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.38-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.39-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.38-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.39-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,60 +68,59 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.38
-          name: HonorShadeClock 2.0.38 — 仪器与目录修正（+启动器只读探针）
+          tag_name: v2.0.39
+          name: HonorShadeClock 2.0.39 — 设备中心退出返回控制中心（新功能第 1 次迭代）
           body: |
-            ## HonorShadeClock 2.0.38
+            ## HonorShadeClock 2.0.39
 
-            仪器与目录修正版：托管参数与呈现体系
-            一律没动，只修证据链与目录口径。
+            新功能第 1 次迭代（先在独立版做、验通后再
+            合进魔方）：设备中心退出返回控制中心。
+            时钟头部、卡片、运营商隐藏等既有定版行为
+            一律没动。
 
-            1. 下发取证双留痕：宿主层再记一笔
-               host-update（与视图层那行互证）；
-               视图创建加类校验，偏离预期当场
-               WARN，不再静默丢证据。
-            2. hostbind 改全量签名发现：代理接口
-               的全部方法名+签名先写进文件，再按
-               真签名逐个试调，不再按名字过滤、
-               不再写死签名猜。
-            3. cardxml/carddump 补记 card_size、
-               card_category、widget_type、
-               widgetType 四类键的取值（资源引用
-               回源解成文本），供下轮定尺寸档位。
-            4. 目录计数对账完成：card_* 命中
-               112 张两视角一致；122 的差额是
-               9 个 vivo + 1 个 auto 跨厂商标记、
-               不是荣耀服务卡，不采纳；另补进
-               3 张只带 widgetType 的天气卡，
-               目录最终 115 张。
-            5. 新增启动器侧只读探针（小乐点名
-               「抓桌面」）：在启动器进程内读它
-               自己宿主的绑定与 options（hostName、
-               尺寸键全量），写
-               shadeclock_launcherbind.txt；
-               只记日志、零行为改变。
+            背景与定案（小乐录屏 + 本机 SystemUI 反
+            编译逐环核实）：
+            - 控制中心的设备中心卡片内容由外部插件
+              （SuperDevicePlugin）提供，点开是拉起
+              设备中心应用的全屏 Activity、同时收起
+              控制中心面板，所以按返回退出后直接落
+              到桌面；WLAN 等磁贴的详情是面板内的
+              浮窗，退出自然回面板，两者架构不同。
+            - 「改成 WLAN 那样的半屏浮窗」做不了：
+              半屏浮窗的内容是 SystemUI 进程内托管
+              的 View，设备中心全屏页是别的进程的
+              Activity，窗口归其自身与窗口管理器
+              管，SystemUI 侧 hook 无法把它改造成
+              进程内浮窗。本版只修返回落点。
 
-            取证动作（本版多一步勾选）：
-            1. 覆盖安装本版；
-            2. LSPosed 里给本模块多勾上
-               「系统桌面/启动器」
-               （com.hihonor.android.launcher），
-               然后强停一次启动器（或重启桌面），
-               桌面卡片会重走一遍绑定、探针即
-               记录；系统界面那边照旧点一次
-               「重启系统界面」；
-            3. 下拉通知中心，在选卡页选一次
-               天气小卡
-               （com.hihonor.android.totemweather
-               的 SmallCardWeatherProvider），
-               停留片刻；
-            4. 回传三个文件：
+            改法：
+            1. hook 设备中心展开的拉起回调：展开时
+               记下目标应用并布防；
+            2. 布防期间盯任务列表，设备中心的任务
+               退出（按返回关掉）后，重新展开控制
+               中心面板，落点与其它磁贴一致；
+            3. 按 Home 切走不会误触发（任务还在）；
+               布防最长 15 分钟自动解除。
+            4. 设置页「显示与开关」新增开关「设备
+               中心退出返回控制中心」，默认开；关
+               掉即恢复系统原行为（退出落桌面）。
+               切换免强停系统界面。
+
+            验证方法：
+            1. 覆盖安装本版，点设置页里的「重启
+               系统界面」让新代码生效；
+            2. 下拉控制中心 → 点设备中心展开 →
+               按返回（或左上角箭头）退出：应重新
+               回到控制中心，而不是桌面；
+            3. 长按 WLAN 等其它磁贴展开详情、返回，
+               行为应与原来一致（回控制中心）；
+               从控制中心点设置齿轮等其它跳转，
+               退出行为不应受影响；
+            4. 若第 2 步没回控制中心，回传
                /sdcard/Download/shadeclock_probe.log
-               /sdcard/Download/shadeclock_hostbind.txt
-               /sdcard/Download/shadeclock_launcherbind.txt
-               前两个定案 SystemUI 侧，第三个是
-               桌面宿主的地面真值。
+               （搜 device-center）定案下一轮。
 
-            关闭办法：在 LSPosed 里停用模块再重启一次
-            系统界面，即恢复原样。
+            关闭办法：设置里关掉上述开关即恢复原
+            行为；在 LSPosed 里停用模块再重启一次
+            系统界面，即整体恢复原样。
           files: dist/*.apk
