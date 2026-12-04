@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.40-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.41-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.40-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.41-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,31 +68,35 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.40
-          name: HonorShadeClock 2.0.40 — 设备中心退出返回控制中心（第 2 次迭代：隐式 intent 定包修复）
+          tag_name: v2.0.41
+          name: HonorShadeClock 2.0.41 — 设备中心退出返回控制中心（第 3 次迭代：事件型信号，退出直达不露桌面）
           body: |
-            ## HonorShadeClock 2.0.40
+            ## HonorShadeClock 2.0.41
 
-            新功能第 2 次迭代（先在独立版做、验通后
+            新功能第 3 次迭代（先在独立版做、验通后
             再合进魔方）：设备中心退出返回控制中心。
             时钟头部、卡片、运营商隐藏等既有定版
             行为一律没动。
 
-            第 1 版为什么没生效（真机日志定案）：
-            设备中心展开时传进来的 intent 是隐式
-            intent（只有 action、没有包名/组件名），
-            第 1 版的布防条件要求 intent 自带包名，
-            三次展开全部没布上防，盯任务与重展开
-            根本没机会执行。hook 命中与开关下发
-            经日志核实无责。
+            第 2 版的问题（真机日志 + 小乐反馈）：
+            回控制中心的链已全通，但时序晚了——
+            退出观测是每 400ms 轮询一次任务列表、
+            检出退出后还人为延迟 200ms 才展开
+            面板，最坏要等约 600ms，设备中心页的
+            退出转场早已播完、桌面完整露出来，
+            观感是「先到桌面再打开控制中心」。
 
-            本版改法：定目标应用改为一条解析链
-            （组件名 → 包名 → 系统解析落点 →
-            extras 扫描），每次展开先把 intent
-            全貌记一行日志；解析全空时降级「泛
-            布防」——盯住展开后第一个换上来的新
-            顶层任务当作设备中心任务，退出判定
-            不变。
+            本版改法（只改时序，退出判定不变）：
+            换事件型信号——hook 系统界面自己的
+            任务栈监听分发点（TaskStackChange-
+            Listeners$Impl.onTaskRemoved，本机
+            SystemUI 已核实存在），设备中心任务
+            被移除的那一刻立刻展开控制中心，让
+            面板展开动画与页面退出转场重叠，中间
+            不露桌面；轮询降为兜底（间隔缩到
+            150ms、检出后也不再人为延迟）。日志
+            新增一行 device-center timing，记录
+            退出信号到展开调用的耗时。
 
             背景与定案（小乐录屏 + 本机 SystemUI 反
             编译逐环核实）：
@@ -113,9 +117,10 @@ jobs:
             1. hook 设备中心展开的拉起回调：展开时
                按解析链定出目标应用并布防（定不出
                则泛布防，盯新顶层任务）；
-            2. 布防期间盯任务列表，设备中心的任务
-               退出（按返回关掉）后，重新展开控制
-               中心面板，落点与其它磁贴一致；
+            2. 设备中心的任务被移除（按返回关掉）
+               的那一刻，经任务移除事件立刻重新
+               展开控制中心面板（轮询检出为兜底），
+               落点与其它磁贴一致、且不露桌面；
             3. 按 Home 切走不会误触发（任务还在）；
                布防最长 15 分钟自动解除。
             4. 设置页「显示与开关」新增开关「设备
@@ -127,15 +132,17 @@ jobs:
             1. 覆盖安装本版，点设置页里的「重启
                系统界面」让新代码生效；
             2. 下拉控制中心 → 点设备中心展开 →
-               按返回（或左上角箭头）退出：应重新
-               回到控制中心，而不是桌面；
+               按返回（或左上角箭头）退出：应直接
+               落进控制中心，中间不露桌面；
             3. 长按 WLAN 等其它磁贴展开详情、返回，
                行为应与原来一致（回控制中心）；
                从控制中心点设置齿轮等其它跳转，
                退出行为不应受影响；
-            4. 若第 2 步没回控制中心，回传
-               /sdcard/Download/shadeclock_probe.log
-               （搜 device-center）定案下一轮。
+            4. 若第 2 步仍露桌面或没回控制中心，
+               回传 /sdcard/Download/shadeclock_
+               probe.log（搜 device-center，看
+               timing 行是 event 还是 poll、耗时
+               多少）定案下一轮。
 
             关闭办法：设置里关掉上述开关即恢复原
             行为；在 LSPosed 里停用模块再重启一次
