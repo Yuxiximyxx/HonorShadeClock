@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.47-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.48-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.47-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.48-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,51 +68,77 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.47
-          name: HonorShadeClock 2.0.47 — 补农历日期格式（补全计划One 主题农历行）
+          tag_name: v2.0.48
+          name: HonorShadeClock 2.0.48 — A26 主题：干支年 YY + Time 字距 space
           body: |
-            ## HonorShadeClock 2.0.47
+            ## HonorShadeClock 2.0.48
 
-            补 DateTime 的农历格式字符——「补全计划One(Beta)」
-            主题的农历行（format="（NNNNt）"）此前被原样印成
-            「（NNNNt）」。纯引擎改动，无 UI 落点。
+            修 A26 主题两处显示问题：日期行的 YY 原样
+            印出、时钟数字间距太小。纯引擎改动，无 UI
+            落点。
 
-            语义定案（MAML 日期格式表，华为动态引擎同源；
-            华为官方英文 DateTime 文档只列常用字符、未列
-            农历组）：N=农历月简称、NN=干支月、NNN/NNNN=
-            农历月全名+日名、e=农历日名、ee=干支日、t=二
-            十四节气。NNNN 在规范表记为「完整农历日期+
-            节气」，但节气另有 t 单独给出，样本 format 把
-            NNNN 与 t 并列写，若 NNNN 自身再带节气、当天
-            会重复，故 NNNN 只出月日、节气归 t——此条为
-            按样本反推的口径，存不确定度。
+            一、YY = 干支年
+            A26 日期 format="M月d日EE·YY年NNNN"，真机
+            渲染成「12月9日周三·YY年NNNN」——NNNN 已
+            在 v2.0.47 解决，剩 YY 没接。此行没有单独
+            查到原始格式表条文，按 v2.0.47 同一证据标
+            准定案：同族里 NN=干支月、ee=干支日，年位
+            对应项只能是干支年；两款真实主题互证——
+            A26 的「YY年NNNN」与黄历主题的「YYAA年」
+            （与 NNNN 上下成行、AA 按并列位读作生肖）
+            都只有读作干支年才成句（「丙午年冬月初
+            一」）；读公历年后两位则成「26年冬月初
+            一」，公历数字与农历月日混排不成口径，且
+            公历年已有小写 yyyy。故按干支年实现，此
+            条存不确定度。
+            实现复用 v2.0.47 通道：干支序由 ICU
+            ChineseCalendar 的 YEAR（六十甲子循环年）
+            推出，年界跟农历年（春节换年）走、与
+            NNNN 同源；floorMod(year-1, 60) 取序，循
+            环年与扩展年两种 ICU 表示代入同果。注意
+            与干支月内部的立春界年干是两套口径（黄
+            历纪年 vs 四柱推月），未混改。
 
-            实现：
-            - 农历月/日/闰月走系统 ICU ChineseCalendar
-              换算（系统历法数据，本模块不自带农历表），
-              失败时对应字母按字面直通（fail-open）；
-            - 新增 LunarCalendar 纯逻辑：月名（正/二/…/
-              冬/腊，闰月加「闰」）、日名（初一…三十）、
-              干支日（锚点 2026-12-09 丁巳，另两锚交叉验
-              证）、干支月（节气月、年干以立春为界）、节
-              气日（通式寿星公式 + 已知例外：2019 小寒、
-              2021 冬至、2026 雨水各减一）；
-            - 离线验算：2025、2026 两年 24 节气日与权威
-              历表逐项一致；今天 2026-12-09 农历冬月初一、
-              干支月 庚子、干支日 丁巳，与万年历多源一致；
-              「（NNNNt）」在 2026-12-09 渲染为「（冬月
-              初一）」、大雪日 12-07 为「（十月廿九大雪）」。
+            二、Time 的 space 字距
+            A26 三套样式都是 <Time src="sj3/c.png"
+            space="30" />（三套同位、样式切换），引擎
+            此前没读 space，真机数字紧贴、间距明显小
+            于锁屏原样。现按 MAML 口径接入：space 为
+            主题 1080 基准单位的字距，插在每对相邻字
+            形之间（数字-数字、数字-冒号都算），末尾
+            不加；总宽把 space 一并算入，align=center
+            的居中点不漂移。没写 space 的存量主题
+            space=0，排版逐字不变。
 
-            红线未动：既有 format 字母输出逐字不变（EE
-            中文星期、MMM/EEE 英文、hh 12 小时制等）；
-            v2.0.43–46 全部成果（布尔字面量、StyleSet、
-            点按轮换、面板剔除、srcid 取整、time_format/
-            hour12、DateTime 字体与 MMM/EEE、blurRadius、
-            Image scale 不读）不回退；小模块默认关、门
-            控优先级、充电组 batteryState 恒 0 未动。
+            离线验算（真实 LunarCalendar + formatDate
+            编译运行，ICU 以等值替身供农历，数据由
+            lunardate 生成、与 sxtwl 双源 spot-check
+            一致）：
+            - 干支年：循环 43/42/41/1/60 → 丙午/乙巳/
+              甲辰/甲子/癸亥；扩展 4723/4722/4721 →
+              丙午/乙巳/甲辰，全对；
+            - A26 整串：2026-12-09 渲染为「12月9日
+              周三·丙午年冬月初一」；春节边界 2026-
+              02-16 → 乙巳、02-17 → 丙午；
+            - 回归：yyyy-MM-dd EE、Bubblegum 的
+              MMM,EEE dd、补全计划的（NNNNt）、N、
+              NN、e 输出与 v2.0.47 逐字一致；
+            - Time 步进（sj3：cellW=198、dotW=62、
+              space=30）：总宽 854 → 974，字形左缘
+              0/228/456/548/776、右缘恰 974，居中
+              对称；sj4 总宽 831、sj5 总宽 811；
+              space=0 时总宽与步进和旧公式逐字
+              一致。
 
-            真机验法：导入「补全计划One(Beta)」→ 选中 →
-            下拉通知中心：公历行下方应显示「（冬月初一）」
-            （2026-12-09 当天），与系统日历农历一致；再
-            切 AAA/云镜确认旧主题日期行无变化。
+            红线未动：v2.0.43–47 全部成果不回退；既
+            有 format 字母与农历输出逐字不变；小模
+            块默认关、门控优先级、充电组
+            batteryState 恒 0 未动。
+
+            真机验法：导入 A26 → 选中 → 下拉通知中
+            心：日期行应成完整一行「12月9日周三·丙
+            午年冬月初一」（2026-12-09 当天），时钟
+            数字间距与锁屏原样接近、不再紧贴；三套
+            样式点按轮换后间距同样生效；再切 AAA/
+            云镜确认旧主题排版无变化。
           files: dist/*.apk

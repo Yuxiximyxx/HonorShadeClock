@@ -1119,7 +1119,15 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         } else {
             0f
         }
-        val totalW = cellW * 4f + dotW
+        // space（v2.0.48）：Time 的字距，主题 1080 基准单位，
+        // 插在每对相邻字形之间（数字-数字、数字-冒号都算），
+        // 末尾不加。此前没读这个属性：A26 三套样式都写
+        // space="30"，真机数字紧贴、间距明显小于锁屏原样。
+        // 总宽把 space 一并算入，align=center 的居中点不漂。
+        // 没写 space 的存量主题 space=0，排版逐字不变。
+        val space = if (hasNumAttr(node, "space")) numAttr(node, "space", ctx) else 0f
+        val glyphCount = if (dotBmp != null) 5 else 4
+        val totalW = cellW * 4f + dotW + space * (glyphCount - 1)
         val anchorX = ox + numAttr(node, "x", ctx) * s
         val anchorY = oy + numAttr(node, "y", ctx) * s
         var curX = when (node.attr("align")) {
@@ -1136,16 +1144,22 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         paint.isAntiAlias = true
         paint.alpha = (alpha * 255).roundToInt().coerceIn(0, 255)
         val startX = curX
+        var glyph = 0
+        fun advance(w: Float) {
+            curX += w * s
+            if (glyph < glyphCount - 1) curX += space * s
+            glyph++
+        }
         digits.forEachIndexed { idx, d ->
             if (idx == 2 && dotBmp != null) {
                 val dst = RectF(curX, top, curX + dotW * s, top + cellH * s)
                 canvas.drawBitmap(dotBmp, null, dst, paint)
-                curX += dotW * s
+                advance(dotW)
             }
             val bmp = bitmap(variantPath(src, d.toString())) ?: return@forEachIndexed
             val dst = RectF(curX, top, curX + cellW * s, top + cellH * s)
             canvas.drawBitmap(bmp, null, dst, paint)
-            curX += cellW * s
+            advance(cellW)
         }
         trackContent(env, startX, top, curX, top + cellH * s, cellH * s)
     }
@@ -1246,6 +1260,7 @@ class ThemeRenderer(private val log: (String) -> Unit) {
          * hh 按 Java 惯例为 12 小时制（01-12）。
          * 农历（v2.0.47）：N/NN/NNN/NNNN（农历月/干支月/月日全名）、
          * e/ee（农历日名/干支日）、t（当日节气），口径见 LunarCalendar。
+         * Y/YY 为干支年（v2.0.48），同见 LunarCalendar 的定案注。
          */
         fun formatDate(format: String, cal: Calendar): String {
             val year = cal.get(Calendar.YEAR)
@@ -1266,8 +1281,9 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             val localDate = LocalDate.of(year, month, day)
             // 农历换算（v2.0.47）：format 含 N/e 时才走 ICU；
             // 失败为 null，对应字母按字面直通（fail-open）。
+            // v2.0.48 起 Y（干支年）同走这条通道。
             val lunar: LunarDate? by lazy {
-                if (format.contains('N') || format.contains('e')) {
+                if (format.contains('N') || format.contains('e') || format.contains('Y')) {
                     runCatching { icuLunar(cal) }.getOrNull()
                 } else {
                     null
@@ -1313,6 +1329,21 @@ class ThemeRenderer(private val log: (String) -> Unit) {
                             )
                             n == 2 -> sb.append(LunarCalendar.ganzhiMonth(localDate))
                             else -> sb.append(LunarCalendar.monthDayName(lu))
+                        }
+                        i += n
+                    }
+                    // 干支年 Y（v2.0.48）：整段 run 一次消费，
+                    // 个数不分级（Y/YY 同为干支年）；与小写 yyyy
+                    // 无冲突。农历不可用时按字面直通（fail-open，
+                    // 与 N/e 同口径）。
+                    format[i] == 'Y' -> {
+                        var n = 0
+                        while (i + n < format.length && format[i + n] == 'Y') n++
+                        val lu = lunar
+                        if (lu == null) {
+                            sb.append("Y".repeat(n))
+                        } else {
+                            sb.append(LunarCalendar.ganzhiYear(lu))
                         }
                         i += n
                     }

@@ -28,6 +28,18 @@ data class LunarDate(
  *  - e    农历日名（初一…三十）
  *  - ee   干支日（如 丁巳）
  *  - t    当日节气名；非节气日为空串
+ *  - Y/YY 干支年（如 丙午，v2.0.48）。此行没有单独查到
+ *         原始格式表条文，按同族结构反推：NN=干支月、
+ *         ee=干支日，年位对应项只能是干支年；且两款真实
+ *         主题的用法互证——A26 的「YY年NNNN」与黄历主题
+ *         的「YYAA年」（与 NNNN 上下成行、AA 按并列位
+ *         读作生肖）都只有读作干支年才成句（「丙午年
+ *         冬月初一」）。若读公历年后两位则成「26年冬月
+ *         初一」，公历数字与农历月日混排不成口径，且
+ *         公历年已有小写 yyyy。故按干支年实现，此条
+ *         存不确定度。年界跟 ICU 农历年（春节换年）走，
+ *         与 NNNN 同源；与干支月内部用的立春界年干是
+ *         两套口径（黄历纪年 vs 四柱推月），不要混改。
  *
  * 农历月/日/闰月由 ICU ChineseCalendar 换算（系统历法数据），
  * 本文件只负责拼串、干支月日与节气日推算，不含 Android 依赖，
@@ -67,6 +79,21 @@ object LunarCalendar {
     /** NNN/NNNN：农历月全名 + 日名，如「冬月初一」。 */
     fun monthDayName(lunar: LunarDate): String =
         monthFullName(lunar.month, lunar.isLeapMonth) + dayName(lunar.day)
+
+    // ---- 干支年（Y/YY，v2.0.48） ----
+    // LunarDate.year 来自 ICU ChineseCalendar 的 YEAR 字段：
+    // 六十甲子循环年（1..60，甲子=1，随农历年换年）。取序用
+    // floorMod(year-1, 60)：循环年口径直接成立；个别 ICU
+    // 实现若返回扩展年（黄帝纪年），其值与循环年同余
+    // （扩展年 ≡ 循环年 mod 60，如丙午年扩展 4723、循环 43，
+    // 两者代入都得 42 序），同一公式两种口径都对。
+    // 锚点：农历 2025 年=乙巳（循环 42）、2026 年=丙午
+    // （循环 43）、2024 年=甲辰（循环 41），多源万年历一致；
+    // 2026-12-09 在丙午农历年内（2027-02-06 才春节换年）。
+    fun ganzhiYear(lunar: LunarDate): String {
+        val idx = Math.floorMod(lunar.year - 1, 60)
+        return "${STEMS[idx % 10]}${BRANCHES[idx % 12]}"
+    }
 
     // ---- 干支日 ----
     // 锚点：2026-12-09 为丁巳日（万年历多源一致），
