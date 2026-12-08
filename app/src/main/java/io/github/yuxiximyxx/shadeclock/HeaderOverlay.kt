@@ -13,7 +13,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
@@ -732,6 +734,17 @@ object HeaderOverlay {
         var originalHeight: Int = 0
         var appliedStamp: StampStore.Stamp? = null
         var loadedThemeId: String? = null
+        /**
+         * 已同步给渲染器的样式序号（v2.0.43，点击切换型主题）；
+         * -1 = 还没同步过。与 StyleStore 落盘值比对决定是否打
+         * 应用日志，避免每秒 tick 空转刷屏。
+         */
+        var appliedStyleIndex: Int = -1
+        /** 时钟区点按追踪（v2.0.43）：down 坐标/时刻与是否仍在点按判定内（超距/超时即取消）。 */
+        var tapDownX = 0f
+        var tapDownY = 0f
+        var tapDownAtMs = 0L
+        var tapTracking = false
         var stampMtimeSeen: Long = -1L
         val renderer = ThemeRenderer { message -> logFn(message) }
         val handler = Handler(Looper.getMainLooper())
@@ -2714,6 +2727,21 @@ object HeaderOverlay {
             st.renderer.showBackgroundImage = stamp.showBackground
             // 小模块开关（v2.0.5）：同上，stamp 第 6 行
             st.renderer.showWidgets = stamp.showWidgets
+            // 时钟样式序号（v2.0.43）：点击切换型主题的当前套，
+            // 真值在 StyleStore sidecar（按主题落盘）里，挂载/
+            // 戳记变更时同步给渲染器。设置页改序号时也是先写
+            // sidecar 再重写戳记，靠这条同步跟上。
+            val styleIdx = StyleStore.readIndex(stamp.themeId)
+            st.renderer.styleIndex = styleIdx
+            if (st.appliedStyleIndex != styleIdx) {
+                st.appliedStyleIndex = styleIdx
+                if (st.renderer.styleCount >= 2) {
+                    logFn(
+                        "overlay style index applied: theme=${stamp.themeId} " +
+                            "index=$styleIdx of ${st.renderer.styleCount}"
+                    )
+                }
+            }
             ensureWrapper(header, st)
             // 走到这里说明覆盖层已成功挂到父容器上：失败计数归零
             if (processFailureCount != 0) processFailureCount = 0
@@ -2740,6 +2768,16 @@ object HeaderOverlay {
                     startPreheat()
                 }
                 st.loadedThemeId = stamp.themeId
+                // 样式组识别留证（v2.0.43）：点击切换型主题在
+                // 加载时打一行，套数与当前序号对不上时能直接
+                // 看出是没识别出来还是索引没跟上。
+                if (st.renderer.styleCount >= 2) {
+                    logFn(
+                        "overlay theme has ${st.renderer.styleCount} switchable " +
+                            "clock style(s): theme=${stamp.themeId} " +
+                            "index=${st.renderer.styleIndex}"
+                    )
+                }
                 // 先量一遍内容下缘，跟随模式下首帧前就把高度定对
                 buildEnv(st)?.let { env -> st.renderer.measureContentBottom(env) }
             }
@@ -2816,6 +2854,15 @@ object HeaderOverlay {
                 },
                 onDrawError = { t -> fail(header, t) },
             )
+            // 时钟点按切换样式（v2.0.43）：只在当前主题确有
+            // ≥2 套样式且正显示时钟簇时才接管手势（down 时判
+            // 定），其余情况一律返回 false、触摸行为与此前完
+            // 全一致；判定为点按（位移 < touchSlop 且时长
+            // < 600ms）才在 up 时切换——下拉/滑动手势位移大、
+            // 不会误触，父级面板的拦截拖动也不受影响。
+            themeView.setOnTouchListener { v, ev ->
+                handleThemeTap(header, st, v, ev)
+            }
             wrapper.addView(
                 themeView,
                 FrameLayout.LayoutParams(
@@ -2894,6 +2941,82 @@ object HeaderOverlay {
         // 主 hook 没装上时退回 v2.0.11 的比例换算兜底）。
         ensurePreDrawListener(header, st)
         mountOverlay(header, st)
+    }
+
+    // ---------- 时钟样式点按切换（v2.0.43） ----------
+
+    /**
+     * 时钟区点按手势判定：down 时若当前主题没有 ≥2 套样式、
+     * 或正显示头部卡片（themeView 本就 GONE、走不到这），直
+     * 接不接管（返回 false，与旧行为一致）；接管后 move 超
+     * touchSlop 或 up 时长超 600ms 都按普通手势取消，up 落
+     * 在判定内才算一次点按、循环切到下一套。
+     */
+    private fun handleThemeTap(
+        header: ViewGroup,
+        st: State,
+        view: View,
+        ev: MotionEvent,
+    ): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (st.cardActive || st.renderer.styleCount < 2) {
+                    st.tapTracking = false
+                    return false
+                }
+                st.tapDownX = ev.x
+                st.tapDownY = ev.y
+                st.tapDownAtMs = SystemClock.uptimeMillis()
+                st.tapTracking = true
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!st.tapTracking) return false
+                val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+                if (abs(ev.x - st.tapDownX) > slop || abs(ev.y - st.tapDownY) > slop) {
+                    st.tapTracking = false
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!st.tapTracking) return false
+                st.tapTracking = false
+                if (SystemClock.uptimeMillis() - st.tapDownAtMs <= 600L) {
+                    cycleThemeStyle(header, st)
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                val was = st.tapTracking
+                st.tapTracking = false
+                return was
+            }
+            else -> return st.tapTracking
+        }
+    }
+
+    /**
+     * 循环切换到下一套时钟样式：序号 +1 取模 → 先落盘
+     * （StyleStore，按主题各记各的）→ 渲染器即时换值重渲，
+     * 下拉当场可见；设置页下次打开读到的是同一份落盘值。
+     */
+    private fun cycleThemeStyle(header: ViewGroup, st: State) {
+        val stamp = st.appliedStamp ?: return
+        val count = st.renderer.styleCount
+        if (count < 2 || st.cardActive) return
+        val cur = ((StyleStore.readIndex(stamp.themeId) % count) + count) % count
+        val next = (cur + 1) % count
+        StyleStore.writeIndex(stamp.themeId, next)
+        st.renderer.styleIndex = next
+        st.appliedStyleIndex = next
+        st.themeView?.refreshContent(force = true)
+        if (st.wrapper?.isShown == true) {
+            st.themeView?.invalidate()
+        }
+        logFn(
+            "overlay clock style cycled by tap: theme=${stamp.themeId} " +
+                "$cur -> $next (of $count)"
+        )
     }
 
     // ---------- 头部卡片（v2.0.32） ----------

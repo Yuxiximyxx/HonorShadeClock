@@ -46,8 +46,10 @@ interface VarResolver {
  * eq/gt/lt/ge/le 函数式与 ==/!=/>/</>=/<= 中缀、ifelse（可变参数，
  * 奇数个参数时最后一个是默认值）、int()/abs()/min()/max()/not()、
  * 字符串 + 拼接、#var 与 @var 引用（变量名可含点，如
- * #Weather.today.mintemp、#GoUnlock.move_y）。未知变量一律 0，
- * Weather.* 无真实值时为 Missing。解析结果按原文缓存 AST。
+ * #Weather.today.mintemp、#GoUnlock.move_y）、true/false 布尔
+ * 字面量（v2.0.43，visibility="true" 的组靠它才可见）。
+ * 未知变量一律 0，Weather.* 无真实值时为 Missing。解析
+ * 结果按原文缓存 AST。
  */
 object Expr {
 
@@ -297,6 +299,16 @@ object Expr {
                 c.isLetter() || c == '_' -> {
                     val name = parseName()
                     skipWs()
+                    // 布尔字面量（v2.0.43）：MAML 里 visibility="true"
+                    // 是常见写法（点击切换型主题的每个样式组都把
+                    // 时钟内容包在 <Group visibility="true"> 里）。
+                    // 此前裸标识符一律按变量名解析，"true" 查无此
+                    // 变量恒为 0，整组被判不可见——这类主题应用
+                    // 后下拉一片空，就是栽在这里。true/false 且
+                    // 后面不是 '(' 时按字面量处理。
+                    if ((name == "true" || name == "false") && peek() != '(') {
+                        return NumNode(if (name == "true") 1.0 else 0.0)
+                    }
                     if (peek() == '(') {
                         pos++
                         val args = ArrayList<Node>()

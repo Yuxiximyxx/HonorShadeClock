@@ -75,17 +75,33 @@ class VarArrayDef(
 )
 
 /**
+ * 点击切换型主题的一套样式组（v2.0.43）：若干同级 Group 的
+ * visibility 分别写成 eq(#var, 常量) 的形式、共用同一个索引
+ * 变量，锁屏上靠按钮的 VariableCommand 给变量赋不同常量来
+ * 切换显示哪一组（如样本主题的 timeVisibilityMode + 六个
+ * 样式组、每组一套 timeN 图集）。[values] 是各组的常量（升
+ * 序去重），渲染时把「当前选中第几套」换算成对应常量喂给
+ * 变量（见 ThemeRenderer.styleIndex）。
+ */
+class StyleSet(
+    val varName: String,
+    val values: List<Int>,
+)
+
+/**
  * 一份锁屏主题的解析结果。
  * @param screenWidth manifest 根节点的 screenWidth（设计宽，缺省 1080）
  * @param roots 可视元素根列表（Group/Image/Text/DateTime/Time，文档顺序）
  * @param vars 全局 Var（不含 Weather 块内的占位默认值，见 ThemeParser 说明）
  * @param varArrays VarArray 列表
+ * @param styleSet 点击切换样式组；没有这类结构时为 null
  */
 class ThemeModel(
     val screenWidth: Int,
     val roots: List<XNode>,
     val vars: Map<String, VarDef>,
     val varArrays: List<VarArrayDef>,
+    val styleSet: StyleSet? = null,
 )
 
 object ThemeParser {
@@ -113,7 +129,51 @@ object ThemeParser {
         collectDefs(root, vars, varArrays, insideWeather = false)
 
         val roots = root.children.filter { it.tag in VISUAL_TAGS }
-        return ThemeModel(screenWidth, roots, vars, varArrays)
+        return ThemeModel(screenWidth, roots, vars, varArrays, detectStyleSet(root))
+    }
+
+    // 样式组识别（v2.0.43）：索引变量在锁屏上由 Button 的
+    // VariableCommand 写常量，manifest 里往往根本没有 Var 声
+    // 明（样本主题的 timeVisibilityMode 即如此），引擎又整体
+    // 跳过 Button 子树——不识别这套结构，变量永远查无此名恒
+    // 为 0、只有常量为 0 的那组能显示，且无从知道共有几套。
+    // 识别口径：任一父节点下，同级 Group 的 visibility 恰为
+    // eq(#var, 整数常量)（或 #var == 常量）且共用同一 var、
+    // 常量互不相同时，构成一套样式组；取组数最多的一套。
+    // 只认 Group 不认 Image：样本里选择面板的缩略图也是
+    // eq(#var,N) 形式但那是面板内的选中框、不是样式本体。
+    private val STYLE_EQ_FORM = Regex("""eq\(\s*#([A-Za-z0-9_.]+)\s*,\s*(-?\d+)\s*\)""")
+    private val STYLE_INFIX_FORM = Regex("""#([A-Za-z0-9_.]+)\s*==\s*(-?\d+)""")
+
+    private fun styleVisibilityOf(node: XNode): Pair<String, Int>? {
+        val raw = node.attr("visibility")?.trim() ?: return null
+        STYLE_EQ_FORM.matchEntire(raw)?.let {
+            return it.groupValues[1] to (it.groupValues[2].toIntOrNull() ?: return null)
+        }
+        STYLE_INFIX_FORM.matchEntire(raw)?.let {
+            return it.groupValues[1] to (it.groupValues[2].toIntOrNull() ?: return null)
+        }
+        return null
+    }
+
+    private fun detectStyleSet(root: XNode): StyleSet? {
+        var best: StyleSet? = null
+        fun visit(node: XNode) {
+            val byVar = HashMap<String, LinkedHashSet<Int>>()
+            for (child in node.children) {
+                if (child.tag != "Group") continue
+                val (varName, value) = styleVisibilityOf(child) ?: continue
+                byVar.getOrPut(varName) { LinkedHashSet() }.add(value)
+            }
+            for ((varName, values) in byVar) {
+                if (values.size >= 2 && (best == null || values.size > best!!.values.size)) {
+                    best = StyleSet(varName, values.sorted())
+                }
+            }
+            for (child in node.children) visit(child)
+        }
+        visit(root)
+        return best
     }
 
     /**

@@ -57,6 +57,7 @@ class RenderEnv(
 class EvalContext(
     private val model: ThemeModel,
     env: RenderEnv,
+    private val overrides: Map<String, EVal> = emptyMap(),
 ) : VarResolver {
 
     private val builtins: Map<String, EVal>
@@ -94,6 +95,11 @@ class EvalContext(
 
     override fun resolve(name: String): EVal {
         builtins[name]?.let { return it }
+        // 外部覆盖（v2.0.43）：点击切换型主题的样式索引变量靠
+        // 它注入——这类变量在 manifest 里没有 Var 声明、只有
+        // Button 的 VariableCommand 写它，引擎不执行命令，
+        // 当前选中值只能由覆盖层按落盘索引喂进来。
+        overrides[name]?.let { return it }
         if (name.startsWith("Weather.")) {
             weather[name]?.let { return it }
             missingWeatherTouches++
@@ -211,6 +217,19 @@ class ThemeRenderer(private val log: (String) -> Unit) {
     @Volatile
     var showWidgets: Boolean = false
     private var widgetSkipNodes: Set<XNode> = emptySet()
+
+    /**
+     * 点击切换型主题的当前样式序号（v2.0.43）：第几套（0 起），
+     * draw 时换算成样式组 visibility 比较的常量值经 EvalContext
+     * 覆盖喂给索引变量。主题没有样式组时无意义。由 HeaderOverlay
+     * 按 StyleStore 落盘值在挂载/戳记变更时赋值、点击切换时即时
+     * 更新；越界值在换算时取模归一，不会画空。
+     */
+    @Volatile
+    var styleIndex: Int = 0
+
+    /** 当前主题的样式套数（没有样式组时 0）。 */
+    val styleCount: Int get() = model?.styleSet?.values?.size ?: 0
 
     /**
      * 加载主题（v2.0.18）：entry 是主题包本体文件（zip 直读）或
@@ -401,7 +420,18 @@ class ThemeRenderer(private val log: (String) -> Unit) {
 
     fun draw(canvas: Canvas, env: RenderEnv) {
         val m = model ?: return
-        val ctx = EvalContext(m, env)
+        // 样式索引覆盖（v2.0.43）：序号取模归一后换算成该套的
+        // 常量值——visibility 写的是 eq(#var, 常量)，喂的必须
+        // 是常量本身而不是序号（常量未必从 0 连续编号）。
+        val ss = m.styleSet
+        val overrides: Map<String, EVal> = if (ss != null && ss.values.isNotEmpty()) {
+            val n = ss.values.size
+            val idx = ((styleIndex % n) + n) % n
+            mapOf(ss.varName to EVal.Num(ss.values[idx].toDouble()))
+        } else {
+            emptyMap()
+        }
+        val ctx = EvalContext(m, env, overrides)
         contentBottomPx = 0f
         contentTopPx = Float.MAX_VALUE
         contentLeftPx = Float.MAX_VALUE

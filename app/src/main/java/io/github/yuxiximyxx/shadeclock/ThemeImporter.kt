@@ -515,6 +515,8 @@ object ThemeStore {
         if (offsetsX.remove(id) != null) saveOffsetXMap(prefs, offsetsX)
         val weekday = loadWeekdayMap(prefs)
         if (weekday.remove(id) != null) saveWeekdayMap(prefs, weekday)
+        // 点击切换样式索引（v2.0.43）：sidecar 文件一并删
+        StyleStore.deleteIndex(context, id)
         if (prefs.getString(KEY_SELECTED_THEME, "") == id) {
             prefs.edit().putString(KEY_SELECTED_THEME, "").apply()
         }
