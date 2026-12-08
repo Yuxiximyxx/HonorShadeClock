@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.44-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.45-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.44-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.45-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,62 +68,55 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.44
-          name: HonorShadeClock 2.0.44 — 去掉主题自带选择面板 + 设置页按设计规范全面过一遍
+          tag_name: v2.0.45
+          name: HonorShadeClock 2.0.45 — 修 Image+srcid 拼数字时钟主题（Bubblegum）不显示
           body: |
-            ## HonorShadeClock 2.0.44
+            ## HonorShadeClock 2.0.45
 
-            两件事：
+            修 Bubblegum 这类「Image + srcid 拼数字时钟」
+            主题应用后不显示的问题。纯引擎修复，无 UI
+            改动。根因三处叠加：
 
-            1. 通知中心里去掉主题自带的选择面板。
-            v2.0.43 修通点击切换型主题后，主题自带
-            的那张「锁屏样式」选择面板（底图 + 六张
-            样式缩略图）也被原样画进了通知中心。
-            本版渲染时整组不画：识别口径是可视树里
-            ≥2 张 select<数字>.png 缩略图所在的面板
-            子树（样本据此定位到由 #controlVisibility
-            控制的面板组），连它的显隐变量都不求
-            值。时钟本体、天气等锁屏内容不受影响；
-            样式切换只留两处入口——通知中心点时钟
-            轮换、设置页「时钟样式」一节。
+            1. srcid 数值不取整：表达式里的 / 是浮点
+            除，主题直接写 #hour24/10、#minute/10
+            而不包 int()，旧实现拼出 t_1.7.png、
+            t_4.7.png 这类不存在的文件名，小时与分
+            钟的十位数字永远画不出来。现按 MAML 口
+            径把数值型 srcid 取整（向零截断，与
+            int() 一致）再拼名；字符串型 srcid 不变。
 
-            2. 设置 App 按《软件标准布局规范》全面
-            过一遍（此前只落了 v2.0.43 新增的一节，
-            本体还是规范之前的旧样）：
-            - 全沉浸：enableEdgeToEdge，状态栏与导
-              航条都透明、内容按 insets 让位，导航
-              条不再露实色带；
-            - 顶栏渐进模糊（§6.6）：内容可滚到顶
-              栏之下，模糊带高 = 状态栏 + 标题区、
-              带内 1→0 走完带外为零，强度由滚动驱
-              动（静止全透明、滚上去渐显，与星际
-              0.5.32 同口径）；
-            - 顶栏返回钮换成 Kyant 采样液态玻璃圆
-              钮（48dp，透镜/高光/形变与全家药丸
-              同一玻璃语言，图标独立静止层）；
-            - 卡片圆角全应用统一 16dp（原 20dp）、
-              表面色统一走主题令牌；
-            - 行内文字钮触控补齐：主题行约 48dp、
-              上一套/下一套与清除 44dp、删除改红字
-              独立按钮（40dp）；
-            - 页底留白改导航 inset + 24dp；
-            - 新增「关于」页（§8 范式）：玻璃头部
-              面板 + 应用名 + 版本行 + 检查更新主
-              按钮（200×48dp，直连本仓库 GitHub
-              Releases）、版本卡、简介卡、项目卡、
-              页脚。
+            2. 内置变量缺失：EvalContext 此前没有
+            #time_format（0=12 小时制、1=24 小时
+            制）、#hour12（0~11 口径）、#ampm，
+            恒按 0 处理——主题的 ifelse 恒走 12 小
+            时分支、#hour12 又落到兜底 12，小时拼
+            图整体错位。现按系统真实 12/24 小时制
+            （DateFormat.is24HourFormat）供值。
 
-            引擎红线未动：v2.0.43 的布尔字面量求
-            值、样式组识别、点按轮换、序号落盘全
-            部保留；小模块默认关、门控优先级、充
-            电组口径、AAA/云镜数据均未碰。
+            3. DateTime 两处：元素 typeface 属性此前
+            完全没接，包内字体（如锁屏目录里的
+            NeuRounded.ttf）加载不到；现按属性名从
+            锁屏目录读字体构建，失败回退全局/系统
+            字体。format 新增 MMM/MMMM 英文月名与
+            EEE/EEEE 英文星期（EE/E 中文星期口径
+            不动），"MMM,EEE dd" 不再输出错乱数字。
 
-            真机验法：导入并选中样本主题 → 下拉通
-            知中心应只有时钟本体、不再有「锁屏样
-            式」面板浮在下面，点时钟仍可轮换 6 套；
-            设置页各页上下滚动时内容应从顶栏下滚
-            过、模糊渐显、滚回顶部完全消失，底部
-            导航条区域应是页面底色延伸、无实色
-            带；日志搜 panel 应有 "style-select
-            panel suppressed" 一行。
+            附带：Image 的 scaleX/scaleY 现在生效
+            （Bubblegum 前景数字的 0.9 缩放）。
+
+            红线未动：Expr 的 ifelse/嵌套/max 本就支
+            持（已实测核对，非缺口）；既有 <Time> 元
+            素主题行为不变；小模块默认关、门控优先
+            级、充电组 batteryState 恒 0、面板剔除
+            与样式切换（v2.0.43/44）全部保留；缺图
+            （wallpaper.jpg、Depthoffield.png）仍
+            fail-open 跳过、不拖垮整组。
+
+            真机验法：导入 Bubblegum → 选中 → 下拉
+            通知中心：四位数字时钟应完整出现（重点
+            看小时/分钟的十位），等一分钟看分钟走字
+            是否正确（个位、十位都对）；日期应显示
+            形如 "Dec,Wed 09" 的英文缩写日期、字体
+            为主题的 NeuRounded；切回 AAA/云镜等旧
+            主题确认时钟与星期无回退。
           files: dist/*.apk

@@ -36,6 +36,15 @@ class RenderEnv(
      * 分辨，只能按主题存一份，见 EvalContext。
      */
     val weekdayMondayStart: Boolean = false,
+    /**
+     * 系统当前是否 24 小时制（v2.0.45）：喂 #time_format
+     * （0=12 小时制、1=24 小时制，MAML 全局变量原口径）。
+     * 此前没喂这个变量，Image+srcid 拼数字时钟的主题
+     * （Bubblegum）恒走 12 小时分支、再叠 #hour12 缺失，
+     * 小时十位直接拼错。由 HeaderOverlay 按 SystemUI 语境
+     * 的 DateFormat.is24HourFormat 下发。
+     */
+    val is24HourFormat: Boolean = true,
 )
 
 /**
@@ -79,6 +88,20 @@ class EvalContext(
         builtins = mapOf(
             "hour24" to EVal.Num(cal.get(Calendar.HOUR_OF_DAY).toDouble()),
             "hour" to EVal.Num(cal.get(Calendar.HOUR).toDouble()),
+            // #hour12（v2.0.45）：12 小时制的 0~11 口径——与
+            // #hour 同源（Calendar.HOUR）。主题靠
+            // ifelse(#hour12,#hour12,12) 把 0 点/12 点还原成
+            // 12，喂 1~12 会让整点错位。此前只有 #hour、
+            // 没有 #hour12 本名，Bubblegum 的小时表达式恒
+            // 落到兜底 12。
+            "hour12" to EVal.Num(cal.get(Calendar.HOUR).toDouble()),
+            // #ampm（v2.0.45）：0=上午、1=下午。
+            "ampm" to EVal.Num(
+                if (cal.get(Calendar.HOUR_OF_DAY) >= 12) 1.0 else 0.0
+            ),
+            // #time_format（v2.0.45）：0=12 小时制、1=24 小
+            // 时制，值来自 env（系统设置），见 RenderEnv。
+            "time_format" to EVal.Num(if (env.is24HourFormat) 1.0 else 0.0),
             "minute" to EVal.Num(cal.get(Calendar.MINUTE).toDouble()),
             "second" to EVal.Num(cal.get(Calendar.SECOND).toDouble()),
             "year" to EVal.Num(cal.get(Calendar.YEAR).toDouble()),
@@ -144,6 +167,16 @@ class ThemeRenderer(private val log: (String) -> Unit) {
     private var source: ThemeSource? = null
     private var model: ThemeModel? = null
     private var typeface: Typeface? = null
+
+    /**
+     * 元素 typeface 属性点名的字体（v2.0.45）：按文件名缓存
+     * （含加载失败的 null，避免每帧重试）。Bubblegum 的
+     * DateTime 写 typeface="NeuRounded.ttf"，字体文件就放在
+     * 锁屏目录里；旧实现只认包根 fonts/ 的全局字体、且完全
+     * 不看元素的 typeface 属性，这类字体永远加载不到（日期
+     * 只能退系统字体）。见 [namedTypeface]。
+     */
+    private val namedTypefaces = HashMap<String, Typeface?>()
     private val bitmaps = HashMap<String, Bitmap?>()
     private val missingLogged = HashSet<String>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -262,6 +295,7 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             null
         }
         typeface = src?.let { loadTypeface(it) }
+        namedTypefaces.clear()
         backgroundSkipLogged = false
         widgetSkipNodes = model?.let { computeWidgetSkipNodes(it) } ?: emptySet()
         if (widgetSkipNodes.isNotEmpty()) {
@@ -455,6 +489,8 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         source = other.source
         model = other.model
         typeface = other.typeface
+        namedTypefaces.clear()
+        namedTypefaces.putAll(other.namedTypefaces)
         bitmaps.clear()
         bitmaps.putAll(other.bitmaps)
         missingLogged.clear()
@@ -506,6 +542,11 @@ class ThemeRenderer(private val log: (String) -> Unit) {
      */
     private fun loadTypeface(src: ThemeSource): Typeface? {
         val bytes = src.fontBytes() ?: return null
+        return buildTypeface(bytes)
+    }
+
+    /** 字体字节 → Typeface（direct buffer 构建，口径见 [loadTypeface]）。 */
+    private fun buildTypeface(bytes: ByteArray): Typeface? {
         return try {
             val buffer = ByteBuffer.allocateDirect(bytes.size)
             buffer.put(bytes)
@@ -517,6 +558,27 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             log("theme font load failed: ${t.javaClass.name}: ${t.message}")
             null
         }
+    }
+
+    /**
+     * 元素 typeface 属性点名的字体（v2.0.45）：属性值按相对锁屏
+     * 目录的路径经 [ThemeSource.assetBytes] 读（Bubblegum 的
+     * NeuRounded.ttf 就在锁屏目录根）。读不到/构建失败记一行
+     * 日志并缓存 null，绘制侧回退全局字体（再回退系统字体，
+     * 与旧口径一致——字体缺失只影响字形、不该让文字消失）。
+     */
+    private fun namedTypeface(name: String): Typeface? {
+        if (namedTypefaces.containsKey(name)) return namedTypefaces[name]
+        val src = source
+        val bytes = src?.assetBytes(name)
+        val tf = if (bytes != null) {
+            buildTypeface(bytes)
+        } else {
+            log("theme typeface not found in package: $name")
+            null
+        }
+        namedTypefaces[name] = tf
+        return tf
     }
 
     /** 用一块空 Canvas 跑一遍量测，得到内容下缘（顺带簇顶 [contentTopPx]，不真正绘制）。 */
@@ -674,7 +736,20 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         if (srcid != null) {
             val idVal = Expr.eval(srcid, ctx)
             if (idVal === EVal.Missing) return null
-            val id = if (idVal is EVal.Num) formatNum(idVal.v) else idVal.asStr()
+            // srcid 是图片序列的整数后缀（MAML 口径：srcid="1"
+            // → pic_1.png）。数值结果必须取整再拼名：表达式里
+            // 的 / 是浮点除，主题常直接写 #hour24/10、
+            // #minute/10 而不包 int()（Bubblegum 即如此），
+            // 旧实现用 formatNum 保留小数，17:47 会拼出
+            // t_1.7.png / t_4.7.png——文件恒不存在，小时与
+            // 分钟的十位数字永远画不出来。取整口径与 int()
+            // 一致（向零截断）。字符串型 srcid（如 "dot" 式
+            // 后缀）仍按原文拼。
+            val id = if (idVal is EVal.Num) {
+                idVal.v.toLong().toString()
+            } else {
+                idVal.asStr()
+            }
             path = variantPath(path, id)
         }
         return path
@@ -711,6 +786,14 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         } else if (hE != null) {
             dh = hE; dw = hE * bmp.width / bmp.height
         }
+        // Image 自身的 scaleX/scaleY（v2.0.45）：Bubblegum 的
+        // 前景数字图写 scaleX/scaleY=0.9，此前完全没读——不
+        // 影响显隐、只让尺寸偏大一圈。按缩放后的尺寸再走
+        // align 对齐（center 时即绕中心缩放）。Group 的同名
+        // 属性不在此列（存量主题在 Group 上写过夸张值，口径
+        // 未定案，不动）。
+        if (hasNumAttr(node, "scaleX")) dw *= numAttr(node, "scaleX", ctx, 1f)
+        if (hasNumAttr(node, "scaleY")) dh *= numAttr(node, "scaleY", ctx, 1f)
         if (dw <= 0f || dh <= 0f) return
 
         val rw = dw * s
@@ -873,7 +956,7 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         val bold = node.attr("bold") == "true"
         paint.reset()
         paint.isAntiAlias = true
-        paint.typeface = makeTypeface(bold)
+        paint.typeface = makeTypeface(node, bold)
         paint.textSize = size * s
         paint.color = parseColor(node.attr("color"))
         paint.alpha = (alpha * 255).roundToInt().coerceIn(0, 255)
@@ -902,8 +985,13 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         trackContent(env, drawX, anchorY, drawX + textWidth, anchorY + lineHeight, lineHeight)
     }
 
-    private fun makeTypeface(bold: Boolean): Typeface {
-        val base = typeface
+    private fun makeTypeface(node: XNode, bold: Boolean): Typeface {
+        // 元素点名字体优先（v2.0.45）：DateTime/Text 的
+        // typeface 属性（如 Bubblegum 的 NeuRounded.ttf）；
+        // 没写或加载失败时用主题全局字体，再回退系统字体。
+        val named = node.attr("typeface")?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { namedTypeface(it) }
+        val base = named ?: typeface
         return when {
             base != null && bold -> Typeface.create(base, Typeface.BOLD)
             base != null -> base
@@ -1059,10 +1147,31 @@ class ThemeRenderer(private val log: (String) -> Unit) {
     companion object {
         private val VISUAL_TAGS = setOf("Group", "Image", "Text", "DateTime", "Time")
         private val WEEKDAY_CN = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        // 英文月名/星期（v2.0.45）：Bubblegum 的 DateTime 写
+        // format="MMM,EEE dd"（英文缩写口径）。此前 formatDate
+        // 不认 MMM/EEE：MMM 被拆成 MM+M 输出两遍月份数字、
+        // EEE 被拆成 EE+E 输出两遍中文星期，日期整段错乱。
+        // 下标口径：月份 0=一月；星期 0=周日（Calendar 原值-1）。
+        private val MONTH_ABBR_EN = arrayOf(
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        )
+        private val MONTH_FULL_EN = arrayOf(
+            "January", "February", "March", "April", "May", "June",
+            "July", "August", "September", "October", "November", "December",
+        )
+        private val WEEKDAY_ABBR_EN = arrayOf(
+            "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
+        )
+        private val WEEKDAY_FULL_EN = arrayOf(
+            "Sunday", "Monday", "Tuesday", "Wednesday",
+            "Thursday", "Friday", "Saturday",
+        )
 
         /**
-         * DateTime 的 format 格式化：yyyy/MM/M/dd/d/HH/hh/mm/ss/EE 与
-         * 中文等字符直通。hh 按 Java 惯例为 12 小时制（01-12）。
+         * DateTime 的 format 格式化：yyyy/MMMM/MMM/MM/M/dd/d/HH/hh/mm/ss
+         * 与 EE（中文星期）/EEE/EEEE（英文星期）等，其余字符直通。
+         * hh 按 Java 惯例为 12 小时制（01-12）。
          */
         fun formatDate(format: String, cal: Calendar): String {
             val year = cal.get(Calendar.YEAR)
@@ -1078,15 +1187,33 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             val sb = StringBuilder()
             var i = 0
             fun two(v: Int) = v.toString().padStart(2, '0')
+            // 英文星期下标：Calendar 周日=1…周六=7 → 0 起
+            val enDowIdx = cal.get(Calendar.DAY_OF_WEEK) - 1
             while (i < format.length) {
                 when {
                     format.startsWith("yyyy", i) -> { sb.append(year); i += 4 }
+                    // MMMM/MMM 必须排在 MM 之前（v2.0.45）
+                    format.startsWith("MMMM", i) -> {
+                        sb.append(MONTH_FULL_EN[cal.get(Calendar.MONTH)]); i += 4
+                    }
+                    format.startsWith("MMM", i) -> {
+                        sb.append(MONTH_ABBR_EN[cal.get(Calendar.MONTH)]); i += 3
+                    }
                     format.startsWith("MM", i) -> { sb.append(two(month)); i += 2 }
                     format.startsWith("dd", i) -> { sb.append(two(day)); i += 2 }
                     format.startsWith("HH", i) -> { sb.append(two(hour24)); i += 2 }
                     format.startsWith("hh", i) -> { sb.append(two(hour12)); i += 2 }
                     format.startsWith("mm", i) -> { sb.append(two(minute)); i += 2 }
                     format.startsWith("ss", i) -> { sb.append(two(second)); i += 2 }
+                    // EEEE/EEE 是英文星期（v2.0.45），必须排在
+                    // EE 之前；EE/E 保持既有中文星期口径不动
+                    // （存量主题的 DateTime 靠它，不许回退）。
+                    format.startsWith("EEEE", i) -> {
+                        sb.append(WEEKDAY_FULL_EN[enDowIdx]); i += 4
+                    }
+                    format.startsWith("EEE", i) -> {
+                        sb.append(WEEKDAY_ABBR_EN[enDowIdx]); i += 3
+                    }
                     format.startsWith("EE", i) -> { sb.append(WEEKDAY_CN[cnDowIdx]); i += 2 }
                     format[i] == 'M' -> { sb.append(month); i++ }
                     format[i] == 'd' -> { sb.append(day); i++ }

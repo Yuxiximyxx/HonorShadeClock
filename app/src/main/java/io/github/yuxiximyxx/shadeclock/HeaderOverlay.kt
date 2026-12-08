@@ -12,6 +12,7 @@ import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -3983,6 +3984,14 @@ object HeaderOverlay {
             // 当前主题在设置里切了「周一起算」才换算，默认周日
             // 起算与引擎原口径一致。
             weekdayMondayStart = st.appliedStamp?.weekdayMondayStart ?: false,
+            // 系统 12/24 小时制（v2.0.45）：喂主题的
+            // #time_format。读失败兜底 24 小时制（国内系统
+            // 默认口径），不让主题表达式因此落错分支。
+            is24HourFormat = try {
+                DateFormat.is24HourFormat(tv.context)
+            } catch (t: Throwable) {
+                true
+            },
         )
     }
 
