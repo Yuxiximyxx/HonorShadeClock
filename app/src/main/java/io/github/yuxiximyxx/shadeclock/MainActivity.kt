@@ -661,7 +661,7 @@ private fun SettingsScreen() {
                     color = Color.Transparent,
                     navigationIcon = {
                         if (page != PAGE_HOME) {
-                            GlassBackButton { page = PAGE_HOME }
+                            GlassBackButton(onClick = { page = PAGE_HOME })
                         }
                     },
                 )
