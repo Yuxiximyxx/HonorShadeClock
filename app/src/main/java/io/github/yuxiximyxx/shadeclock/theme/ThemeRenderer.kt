@@ -1355,7 +1355,7 @@ class ThemeRenderer(private val log: (String) -> Unit) {
          */
         private fun icuLunar(cal: Calendar): LunarDate {
             val cc = android.icu.util.ChineseCalendar()
-            cc.timeZone = cal.timeZone
+            cc.timeZone = android.icu.util.TimeZone.getTimeZone(cal.timeZone.id)
             cc.timeInMillis = cal.timeInMillis
             return LunarDate(
                 year = cc.get(android.icu.util.Calendar.YEAR),
