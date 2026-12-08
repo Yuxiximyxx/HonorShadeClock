@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.46-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.47-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.46-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.47-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,59 +68,51 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.46
-          name: HonorShadeClock 2.0.46 — 修 Bubblegum 时钟双影（两层错位叠印）
+          tag_name: v2.0.47
+          name: HonorShadeClock 2.0.47 — 补农历日期格式（补全计划One 主题农历行）
           body: |
-            ## HonorShadeClock 2.0.46
+            ## HonorShadeClock 2.0.47
 
-            修 v2.0.45 后 Bubblegum 时钟「像两种叠在
-            一起」的双影。纯引擎修复，无 UI 改动。
+            补 DateTime 的农历格式字符——「补全计划One(Beta)」
+            主题的农历行（format="（NNNNt）"）此前被原样印成
+            「（NNNNt）」。纯引擎改动，无 UI 落点。
 
-            根因定案（拆包 + 离线合成复算）：Bubblegum
-            的每个数字是两层同尺寸（239×692）素材逐
-            像素对位叠合——time2 是实心体（硬边、近
-            全不透明），time 是玻璃斜面高光层（亮边
-            正压在体的轮廓上）。同尺寸同位置叠才是
-            原引擎的合成，离线复算为一只完整的磨砂
-            玻璃数字。双影来自两处：
+            语义定案（MAML 日期格式表，华为动态引擎同源；
+            华为官方英文 DateTime 文档只列常用字符、未列
+            农历组）：N=农历月简称、NN=干支月、NNN/NNNN=
+            农历月全名+日名、e=农历日名、ee=干支日、t=二
+            十四节气。NNNN 在规范表记为「完整农历日期+
+            节气」，但节气另有 t 单独给出，样本 format 把
+            NNNN 与 t 并列写，若 NNNN 自身再带节气、当天
+            会重复，故 NNNN 只出月日、节气归 t——此条为
+            按样本反推的口径，存不确定度。
 
-            1. 主因：v2.0.45 新增的 Image scaleX/
-            scaleY 应用把高光层按 0.9 缩小居中，亮
-            边落进体内侧约 5%，形成内外两道轮廓。
-            现纠正：Image 的 scaleX/scaleY 一律不
-            读，回到 v2.0.44 及以前的长期口径（该
-            口径下 AAA/云镜等存量主题长期验证无
-            误）。v2.0.45 其余成果（srcid 取整、
-            #time_format/#hour12、DateTime 字体与
-            MMM/EEE）全部保留。
+            实现：
+            - 农历月/日/闰月走系统 ICU ChineseCalendar
+              换算（系统历法数据，本模块不自带农历表），
+              失败时对应字母按字面直通（fail-open）；
+            - 新增 LunarCalendar 纯逻辑：月名（正/二/…/
+              冬/腊，闰月加「闰」）、日名（初一…三十）、
+              干支日（锚点 2026-12-09 丁巳，另两锚交叉验
+              证）、干支月（节气月、年干以立春为界）、节
+              气日（通式寿星公式 + 已知例外：2019 小寒、
+              2021 冬至、2026 雨水各减一）；
+            - 离线验算：2025、2026 两年 24 节气日与权威
+              历表逐项一致；今天 2026-12-09 农历冬月初一、
+              干支月 庚子、干支日 丁巳，与万年历多源一致；
+              「（NNNNt）」在 2026-12-09 渲染为「（冬月
+              初一）」、大雪日 12-07 为「（十月廿九大雪）」。
 
-            2. blurRadius 此前未实现：Bubblegum 只
-            在 hour_0 的 time2 层写了 blurRadius=
-            45（其余三位没写，只占一位）。现实现
-            Image 的 blurRadius：RenderNode +
-            RenderEffect 离屏真模糊，四周留 pad 让
-            辉光溢出不被裁；模糊位图按「路径+半径」
-            缓存只算一次，逐帧直画不拖帧；失败回
-            退锐图 fail-open。半径口径为主题设计单
-            位（1080 基准）下的源图尺度像素。
+            红线未动：既有 format 字母输出逐字不变（EE
+            中文星期、MMM/EEE 英文、hh 12 小时制等）；
+            v2.0.43–46 全部成果（布尔字面量、StyleSet、
+            点按轮换、面板剔除、srcid 取整、time_format/
+            hour12、DateTime 字体与 MMM/EEE、blurRadius、
+            Image scale 不读）不回退；小模块默认关、门
+            控优先级、充电组 batteryState 恒 0 未动。
 
-            3. alpha 经核实不是成因：浮点 alpha 早
-            已落实——alphaFactor 把 188.5 换算为
-            188.5/255≈0.74、115≈0.45，解析无误，
-            本版未动。
-
-            红线未动：v2.0.43–44 的布尔字面量、
-            StyleSet、点按轮换、面板剔除全部保留；
-            <Time> 元素类旧主题（AAA/云镜）不写
-            blurRadius、观感不变；小模块默认关、
-            门控优先级、充电组 batteryState 恒 0
-            未动。
-
-            真机验法：导入 Bubblegum → 选中 → 下拉
-            通知中心：四位数字应是单一的磨砂玻璃数
-            字——高光亮边正压在数字轮廓上、不再有
-            内侧的第二道轮廓；小时十位（带 blur 的
-            那位）下层带柔和辉光、上层锐利。日志搜
-            blurred 应有 theme image blurred 一行。
-            再切回 AAA/云镜确认时钟观感无变化。
+            真机验法：导入「补全计划One(Beta)」→ 选中 →
+            下拉通知中心：公历行下方应显示「（冬月初一）」
+            （2026-12-09 当天），与系统日历农历一致；再
+            切 AAA/云镜确认旧主题日期行无变化。
           files: dist/*.apk

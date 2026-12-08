@@ -17,6 +17,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.util.Calendar
 import java.util.Locale
+import java.time.LocalDate
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -1243,6 +1244,8 @@ class ThemeRenderer(private val log: (String) -> Unit) {
          * DateTime 的 format 格式化：yyyy/MMMM/MMM/MM/M/dd/d/HH/hh/mm/ss
          * 与 EE（中文星期）/EEE/EEEE（英文星期）等，其余字符直通。
          * hh 按 Java 惯例为 12 小时制（01-12）。
+         * 农历（v2.0.47）：N/NN/NNN/NNNN（农历月/干支月/月日全名）、
+         * e/ee（农历日名/干支日）、t（当日节气），口径见 LunarCalendar。
          */
         fun formatDate(format: String, cal: Calendar): String {
             val year = cal.get(Calendar.YEAR)
@@ -1260,6 +1263,16 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             fun two(v: Int) = v.toString().padStart(2, '0')
             // 英文星期下标：Calendar 周日=1…周六=7 → 0 起
             val enDowIdx = cal.get(Calendar.DAY_OF_WEEK) - 1
+            val localDate = LocalDate.of(year, month, day)
+            // 农历换算（v2.0.47）：format 含 N/e 时才走 ICU；
+            // 失败为 null，对应字母按字面直通（fail-open）。
+            val lunar: LunarDate? by lazy {
+                if (format.contains('N') || format.contains('e')) {
+                    runCatching { icuLunar(cal) }.getOrNull()
+                } else {
+                    null
+                }
+            }
             while (i < format.length) {
                 when {
                     format.startsWith("yyyy", i) -> { sb.append(year); i += 4 }
@@ -1286,6 +1299,23 @@ class ThemeRenderer(private val log: (String) -> Unit) {
                         sb.append(WEEKDAY_ABBR_EN[enDowIdx]); i += 3
                     }
                     format.startsWith("EE", i) -> { sb.append(WEEKDAY_CN[cnDowIdx]); i += 2 }
+                    // 农历 N（v2.0.47）：整段 run 一次消费，个数定
+                    // 详略（1=月简称、2=干支月、≥3=月全名+日名）；
+                    // 与 M/E 无前缀冲突，排在单字母分支之前即可。
+                    format[i] == 'N' -> {
+                        var n = 0
+                        while (i + n < format.length && format[i + n] == 'N') n++
+                        val lu = lunar
+                        when {
+                            lu == null -> sb.append("N".repeat(n))
+                            n == 1 -> sb.append(
+                                LunarCalendar.monthShortName(lu.month, lu.isLeapMonth),
+                            )
+                            n == 2 -> sb.append(LunarCalendar.ganzhiMonth(localDate))
+                            else -> sb.append(LunarCalendar.monthDayName(lu))
+                        }
+                        i += n
+                    }
                     format[i] == 'M' -> { sb.append(month); i++ }
                     format[i] == 'd' -> { sb.append(day); i++ }
                     format[i] == 'H' -> { sb.append(hour24); i++ }
@@ -1294,10 +1324,45 @@ class ThemeRenderer(private val log: (String) -> Unit) {
                     format[i] == 's' -> { sb.append(second); i++ }
                     format[i] == 'E' -> { sb.append(WEEKDAY_CN[cnDowIdx]); i++ }
                     format[i] == 'a' -> { sb.append(if (hour24 < 12) "上午" else "下午"); i++ }
+                    // 农历 e/t（v2.0.47）：e=农历日名、ee=干支日、
+                    // t=当日节气名（非节气日为空串）。
+                    format[i] == 'e' -> {
+                        var n = 0
+                        while (i + n < format.length && format[i + n] == 'e') n++
+                        val lu = lunar
+                        when {
+                            lu == null -> sb.append("e".repeat(n))
+                            n == 1 -> sb.append(LunarCalendar.dayName(lu.day))
+                            else -> sb.append(LunarCalendar.ganzhiDay(localDate))
+                        }
+                        i += n
+                    }
+                    format[i] == 't' -> {
+                        sb.append(LunarCalendar.solarTermName(localDate) ?: "")
+                        i++
+                    }
                     else -> { sb.append(format[i]); i++ }
                 }
             }
             return sb.toString()
+        }
+
+        /**
+         * 公历 -> 农历（v2.0.47）：走系统 ICU ChineseCalendar
+         * （API 24 起的公开框架 API，本模块 minSdk 34 可用），
+         * 历法数据由系统维护、本模块不自带农历表。ICU 的
+         * MONTH 为 0 起、闰月看 IS_LEAP_MONTH 字段。
+         */
+        private fun icuLunar(cal: Calendar): LunarDate {
+            val cc = android.icu.util.ChineseCalendar()
+            cc.timeZone = cal.timeZone
+            cc.timeInMillis = cal.timeInMillis
+            return LunarDate(
+                year = cc.get(android.icu.util.Calendar.YEAR),
+                month = cc.get(android.icu.util.Calendar.MONTH) + 1,
+                day = cc.get(android.icu.util.Calendar.DAY_OF_MONTH),
+                isLeapMonth = cc.get(android.icu.util.ChineseCalendar.IS_LEAP_MONTH) != 0,
+            )
         }
     }
 }
