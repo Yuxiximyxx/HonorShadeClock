@@ -7,6 +7,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
@@ -14,6 +17,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -178,6 +182,13 @@ class ThemeRenderer(private val log: (String) -> Unit) {
      */
     private val namedTypefaces = HashMap<String, Typeface?>()
     private val bitmaps = HashMap<String, Bitmap?>()
+
+    /**
+     * 离屏模糊位图缓存（v2.0.46）：键 = 路径 + 源图尺度半径。
+     * 模糊只在首次需要时算一次，之后每帧直画缓存——下拉渲染
+     * 逐帧重绘，绝不能每帧现算模糊。见 [blurredBitmap]。
+     */
+    private val blurredBitmaps = HashMap<String, Bitmap?>()
     private val missingLogged = HashSet<String>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -285,6 +296,7 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         source?.close()
         source = null
         bitmaps.clear()
+        blurredBitmaps.clear()
         missingLogged.clear()
         val src = openSource(entry)
         source = src
@@ -493,6 +505,8 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         namedTypefaces.putAll(other.namedTypefaces)
         bitmaps.clear()
         bitmaps.putAll(other.bitmaps)
+        blurredBitmaps.clear()
+        blurredBitmaps.putAll(other.blurredBitmaps)
         missingLogged.clear()
         missingLogged.addAll(other.missingLogged)
         widgetSkipNodes = other.widgetSkipNodes
@@ -710,6 +724,45 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         return bmp
     }
 
+    /**
+     * 把源图做真模糊（v2.0.46）：RenderNode + RenderEffect 离屏
+     * 渲染，四周留 pad = ceil(半径) 让辉光溢出原图边界不被裁，
+     * TileMode.DECAL 让画布外按透明衰减。半径口径：主题设计
+     * 单位（1080 基准）下的源图尺度像素——主题素材本就按设计
+     * 尺度出图，blurRadius 与源图像素 1:1，调用方按 w/h 缩放
+     * 折算后传入。结果按「路径+半径」缓存，只算一次；失败
+     * （环境异常等）返回 null，调用方回退锐图 fail-open。
+     */
+    private fun blurredBitmap(path: String, srcBmp: Bitmap, radiusSrc: Float): Bitmap? {
+        val r = radiusSrc.coerceIn(0f, 200f)
+        if (r <= 0f) return null
+        val key = "$path|blur${r.roundToInt()}"
+        if (blurredBitmaps.containsKey(key)) return blurredBitmaps[key]
+        val out = try {
+            val pad = ceil(r).toInt()
+            val w = srcBmp.width + pad * 2
+            val h = srcBmp.height + pad * 2
+            val node = RenderNode("shadeclock-blur")
+            node.setPosition(0, 0, w, h)
+            val rec = node.beginRecording()
+            rec.drawBitmap(srcBmp, pad.toFloat(), pad.toFloat(), null)
+            node.endRecording()
+            node.setRenderEffect(
+                RenderEffect.createBlurEffect(r, r, Shader.TileMode.DECAL)
+            )
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawRenderNode(node)
+            node.discardDisplayList()
+            bmp
+        } catch (t: Throwable) {
+            log("theme blur failed for $path r=$r: ${t.javaClass.name}: ${t.message}")
+            null
+        }
+        if (out != null) log("theme image blurred: $path radius=$r")
+        blurredBitmaps[key] = out
+        return out
+    }
+
     /** srcid 变体路径：time/time.png + 3 -> time/time_3.png。 */
     private fun variantPath(src: String, id: String): String {
         val dot = src.lastIndexOf('.')
@@ -786,14 +839,16 @@ class ThemeRenderer(private val log: (String) -> Unit) {
         } else if (hE != null) {
             dh = hE; dw = hE * bmp.width / bmp.height
         }
-        // Image 自身的 scaleX/scaleY（v2.0.45）：Bubblegum 的
-        // 前景数字图写 scaleX/scaleY=0.9，此前完全没读——不
-        // 影响显隐、只让尺寸偏大一圈。按缩放后的尺寸再走
-        // align 对齐（center 时即绕中心缩放）。Group 的同名
-        // 属性不在此列（存量主题在 Group 上写过夸张值，口径
-        // 未定案，不动）。
-        if (hasNumAttr(node, "scaleX")) dw *= numAttr(node, "scaleX", ctx, 1f)
-        if (hasNumAttr(node, "scaleY")) dh *= numAttr(node, "scaleY", ctx, 1f)
+        // Image 的 scaleX/scaleY 不应用（v2.0.46 纠正 v2.0.45）：
+        // Bubblegum 的数字是两层同尺寸素材逐像素对位叠合——
+        // time2 实心体 + time 玻璃斜面高光层，高光层的亮边正
+        // 压在体的轮廓上，同尺寸同位置叠才是原引擎的合成。
+        // v2.0.45 按字面应用 scaleX/scaleY=0.9 把高光层缩小
+        // 居中，亮边落进体内侧约 5%，真机看着就是「两种叠在
+        // 一起」的双影（小乐实证，离线合成复算一致）。故
+        // Image 的 scaleX/scaleY 一律不读，回到 v2.0.44 及
+        // 以前的长期口径；Group 的同名属性同样不动（存量
+        // 主题在 Group 上写过夸张值，口径未定案）。
         if (dw <= 0f || dh <= 0f) return
 
         val rw = dw * s
@@ -810,7 +865,23 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             "bottom" -> anchorY - rh
             else -> anchorY
         }
-        val dst = RectF(left, top, left + rw, top + rh)
+        // blurRadius（v2.0.46）：写了该属性的图层换离屏模糊位
+        // 图绘制（见 blurredBitmap），dst 按模糊外扩量放大、
+        // 内容仍与原位对齐——Bubblegum hour_0 的 time2 层靠
+        // 它成柔光底；锐图原样画出时它就是双影的帮凶之一。
+        // scaleType=center_crop 的图不走模糊（无此组合素材）。
+        var drawBmp = bmp
+        var dst = RectF(left, top, left + rw, top + rh)
+        val blurR = if (hasNumAttr(node, "blurRadius")) numAttr(node, "blurRadius", ctx) else 0f
+        if (blurR > 0f && node.attr("scaleType") != "center_crop") {
+            val radiusSrc = blurR * bmp.width / dw
+            blurredBitmap(path, bmp, radiusSrc)?.let { blurred ->
+                val padX = (blurred.width - bmp.width) / 2f * dw / bmp.width * s
+                val padY = (blurred.height - bmp.height) / 2f * dh / bmp.height * s
+                drawBmp = blurred
+                dst = RectF(dst.left - padX, dst.top - padY, dst.right + padX, dst.bottom + padY)
+            }
+        }
         // 主题背景图开关（v2.0.3）：关时跳过文档顺序里第一个覆盖画布
         // ≥95% 的 Image（整幅背景图）。覆盖判定：dst 罩住画布
         // （#screen_width × #screen_height）的 95% 区域。云镜的
@@ -852,9 +923,9 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             val srcB = (srcT + srcH.roundToInt()).coerceAtMost(bmp.height)
             canvas.drawBitmap(bmp, Rect(srcL, srcT, srcR, srcB), dst, paint)
         } else {
-            canvas.drawBitmap(bmp, null, dst, paint)
+            canvas.drawBitmap(drawBmp, null, dst, paint)
         }
-        trackContent(env, dst.left, top, dst.right, top + rh, rh)
+        trackContent(env, dst.left, dst.top, dst.right, dst.bottom, dst.height())
     }
 
     // ---------- Text / DateTime ----------

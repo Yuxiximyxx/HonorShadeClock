@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.45-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.46-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.45-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.46-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,55 +68,59 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.45
-          name: HonorShadeClock 2.0.45 — 修 Image+srcid 拼数字时钟主题（Bubblegum）不显示
+          tag_name: v2.0.46
+          name: HonorShadeClock 2.0.46 — 修 Bubblegum 时钟双影（两层错位叠印）
           body: |
-            ## HonorShadeClock 2.0.45
+            ## HonorShadeClock 2.0.46
 
-            修 Bubblegum 这类「Image + srcid 拼数字时钟」
-            主题应用后不显示的问题。纯引擎修复，无 UI
-            改动。根因三处叠加：
+            修 v2.0.45 后 Bubblegum 时钟「像两种叠在
+            一起」的双影。纯引擎修复，无 UI 改动。
 
-            1. srcid 数值不取整：表达式里的 / 是浮点
-            除，主题直接写 #hour24/10、#minute/10
-            而不包 int()，旧实现拼出 t_1.7.png、
-            t_4.7.png 这类不存在的文件名，小时与分
-            钟的十位数字永远画不出来。现按 MAML 口
-            径把数值型 srcid 取整（向零截断，与
-            int() 一致）再拼名；字符串型 srcid 不变。
+            根因定案（拆包 + 离线合成复算）：Bubblegum
+            的每个数字是两层同尺寸（239×692）素材逐
+            像素对位叠合——time2 是实心体（硬边、近
+            全不透明），time 是玻璃斜面高光层（亮边
+            正压在体的轮廓上）。同尺寸同位置叠才是
+            原引擎的合成，离线复算为一只完整的磨砂
+            玻璃数字。双影来自两处：
 
-            2. 内置变量缺失：EvalContext 此前没有
-            #time_format（0=12 小时制、1=24 小时
-            制）、#hour12（0~11 口径）、#ampm，
-            恒按 0 处理——主题的 ifelse 恒走 12 小
-            时分支、#hour12 又落到兜底 12，小时拼
-            图整体错位。现按系统真实 12/24 小时制
-            （DateFormat.is24HourFormat）供值。
+            1. 主因：v2.0.45 新增的 Image scaleX/
+            scaleY 应用把高光层按 0.9 缩小居中，亮
+            边落进体内侧约 5%，形成内外两道轮廓。
+            现纠正：Image 的 scaleX/scaleY 一律不
+            读，回到 v2.0.44 及以前的长期口径（该
+            口径下 AAA/云镜等存量主题长期验证无
+            误）。v2.0.45 其余成果（srcid 取整、
+            #time_format/#hour12、DateTime 字体与
+            MMM/EEE）全部保留。
 
-            3. DateTime 两处：元素 typeface 属性此前
-            完全没接，包内字体（如锁屏目录里的
-            NeuRounded.ttf）加载不到；现按属性名从
-            锁屏目录读字体构建，失败回退全局/系统
-            字体。format 新增 MMM/MMMM 英文月名与
-            EEE/EEEE 英文星期（EE/E 中文星期口径
-            不动），"MMM,EEE dd" 不再输出错乱数字。
+            2. blurRadius 此前未实现：Bubblegum 只
+            在 hour_0 的 time2 层写了 blurRadius=
+            45（其余三位没写，只占一位）。现实现
+            Image 的 blurRadius：RenderNode +
+            RenderEffect 离屏真模糊，四周留 pad 让
+            辉光溢出不被裁；模糊位图按「路径+半径」
+            缓存只算一次，逐帧直画不拖帧；失败回
+            退锐图 fail-open。半径口径为主题设计单
+            位（1080 基准）下的源图尺度像素。
 
-            附带：Image 的 scaleX/scaleY 现在生效
-            （Bubblegum 前景数字的 0.9 缩放）。
+            3. alpha 经核实不是成因：浮点 alpha 早
+            已落实——alphaFactor 把 188.5 换算为
+            188.5/255≈0.74、115≈0.45，解析无误，
+            本版未动。
 
-            红线未动：Expr 的 ifelse/嵌套/max 本就支
-            持（已实测核对，非缺口）；既有 <Time> 元
-            素主题行为不变；小模块默认关、门控优先
-            级、充电组 batteryState 恒 0、面板剔除
-            与样式切换（v2.0.43/44）全部保留；缺图
-            （wallpaper.jpg、Depthoffield.png）仍
-            fail-open 跳过、不拖垮整组。
+            红线未动：v2.0.43–44 的布尔字面量、
+            StyleSet、点按轮换、面板剔除全部保留；
+            <Time> 元素类旧主题（AAA/云镜）不写
+            blurRadius、观感不变；小模块默认关、
+            门控优先级、充电组 batteryState 恒 0
+            未动。
 
             真机验法：导入 Bubblegum → 选中 → 下拉
-            通知中心：四位数字时钟应完整出现（重点
-            看小时/分钟的十位），等一分钟看分钟走字
-            是否正确（个位、十位都对）；日期应显示
-            形如 "Dec,Wed 09" 的英文缩写日期、字体
-            为主题的 NeuRounded；切回 AAA/云镜等旧
-            主题确认时钟与星期无回退。
+            通知中心：四位数字应是单一的磨砂玻璃数
+            字——高光亮边正压在数字轮廓上、不再有
+            内侧的第二道轮廓；小时十位（带 blur 的
+            那位）下层带柔和辉光、上层锐利。日志搜
+            blurred 应有 theme image blurred 一行。
+            再切回 AAA/云镜确认时钟观感无变化。
           files: dist/*.apk
