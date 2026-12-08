@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 检查更新（v2.0.44）：关于页直连自有仓库 GitHub Releases
+         比对版本，仅设置 App 进程用，hook 侧不联网。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- 选卡枚举可见性（v2.0.33）：设置进程枚举全机 AppWidget
          provider 时，天气/日历/时钟/智慧空间四组曾整组缺失
          （同一 API 在 SystemUI 进程探针里能看到全量 554 个，

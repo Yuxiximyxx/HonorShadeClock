@@ -11,26 +11,40 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,25 +55,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -68,8 +87,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.extra.SuperArrow
 import top.yukonga.miuix.kmp.extra.SuperSwitch
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -96,12 +113,24 @@ import top.yukonga.miuix.kmp.theme.ThemeController
  * （SmallTopAppBar+返回、Card 分组、组件全用 miuix 词汇）。
  * 设置项、存储键、戳记格式一律未动；v2.0.24 的 ui_section_*
  * 展开状态键弃用、打开时清掉。
+ * v2.0.44：设置 App 按《软件标准布局规范》全量过一遍（此前
+ * 本体还是规范之前的旧样）——enableEdgeToEdge 全沉浸（导航
+ * 条不再露实色带）、内容可滚到顶栏之下 + §6.6 滚动驱动渐进
+ * 模糊带、顶栏返回钮换 Kyant 采样液态玻璃钮、卡片圆角全应用
+ * 统一 16dp、行内文字钮触控补到 40/44dp、删除改红字独立
+ * 按钮、页底留白改导航 inset+24dp，并按 §8 新设「关于」页
+ * （玻璃头部面板/版本卡/简介卡/项目卡/页脚 + 直连 GitHub
+ * Releases 的检查更新）。设置项与存储键仍一律未动。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        @Suppress("DEPRECATION")
-        run { window.statusBarColor = 0x00000000 }
+        // 沉浸（规范 §1，v2.0.44 补齐）：状态栏与导航条全透明、
+        // 内容铺满到系统栏之下按 insets 让位。此前只手动清了
+        // 状态栏颜色、没关 decorFitsSystemWindows，内容根本没
+        // 画到导航条之下，导航条区露出窗口背景成一条实色带
+        // （小乐点名的「导航条未沉浸」）。
+        enableEdgeToEdge()
         // 已有设置文件时先确保 hook 侧（SystemUI 进程）能读到
         makePrefsReadable(this)
         setContent {
@@ -142,6 +171,7 @@ private const val PAGE_DISPLAY = "display"
 private const val PAGE_CARD = "card"
 private const val PAGE_FONTSIZE = "fontsize"
 private const val PAGE_ABOUT = "about"
+private const val PAGE_ABOUT_APP = "aboutApp"
 
 /**
  * 让 SystemUI 进程能读到本应用的 settings.xml：XSharedPreferences 是
@@ -159,19 +189,32 @@ private fun makePrefsReadable(context: Context) {
     }
 }
 
-/** 子页返回按钮（照 miuix 官方示例的 BackNavigationIcon 写法）。 */
-@Composable
-private fun BackNavigationIcon(onClick: () -> Unit) {
-    val layoutDirection = LocalLayoutDirection.current
-    IconButton(onClick = onClick) {
-        Icon(
-            modifier = Modifier.graphicsLayer {
-                if (layoutDirection == LayoutDirection.Rtl) scaleX = -1f
-            },
-            imageVector = MiuixIcons.Back,
-            contentDescription = null,
-            tint = MiuixTheme.colorScheme.onBackground,
-        )
+/**
+ * 检查更新（规范 §8，v2.0.44）：只直连自有仓库的 GitHub
+ * Releases 最新一版，与本机版本比对后回一句话结论（已最新 /
+ * 发现新版 / 失败原因），不静默。只应在 IO 线程调用。
+ */
+private fun fetchUpdateNote(): String {
+    return try {
+        val conn = java.net.URL(
+            "https://api.github.com/repos/Yuxiximyxx/HonorShadeClock/releases/latest",
+        ).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        if (conn.responseCode != 200) {
+            return "检查失败（HTTP ${conn.responseCode}），请稍后再试"
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val tag = org.json.JSONObject(body).optString("tag_name")
+        val latest = tag.removePrefix("v")
+        when {
+            latest.isEmpty() -> "检查失败：没有读到最新版本号"
+            latest == BuildConfig.VERSION_NAME -> "已是最新版本"
+            else -> "发现新版 $tag —— 点下方「项目地址」打开 Release 页下载"
+        }
+    } catch (t: Throwable) {
+        "检查失败（${t.javaClass.simpleName}），请检查网络后再试"
     }
 }
 
@@ -288,6 +331,10 @@ private fun SettingsScreen() {
     var styleIndex by remember { mutableIntStateOf(0) }
     var importStatus by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
+    // 检查更新（v2.0.44，关于页）：状态文案直接显示在按钮
+    // 下方，失败与已最新都有明确反馈（规范 §8）。
+    var updateStatus by remember { mutableStateOf("") }
+    var checkingUpdate by remember { mutableStateOf(false) }
 
     var clockSize by remember {
         mutableIntStateOf(
@@ -542,6 +589,30 @@ private fun SettingsScreen() {
         }
     }
 
+    /** 检查更新：IO 线程直连 GitHub Releases，结论回主线程显示。 */
+    fun checkUpdate() {
+        if (checkingUpdate) return
+        checkingUpdate = true
+        updateStatus = "正在检查更新…"
+        scope.launch {
+            val note = withContext(Dispatchers.IO) { fetchUpdateNote() }
+            checkingUpdate = false
+            updateStatus = note
+        }
+    }
+
+    /** 打开自有仓库（关于页「项目地址」，规范 §8）。 */
+    fun openRepo() {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/Yuxiximyxx/HonorShadeClock"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
     fun saveClockSize(value: Int) {
         if (value == clockSize) return
         clockSize = value
@@ -563,45 +634,91 @@ private fun SettingsScreen() {
         PAGE_CARD -> "头部卡片"
         PAGE_FONTSIZE -> "原系统头部"
         PAGE_ABOUT -> "说明"
+        PAGE_ABOUT_APP -> "关于"
         else -> "通知中心主题"
     }
 
-    Scaffold(
-        containerColor = MiuixTheme.colorScheme.background,
-        topBar = {
-            SmallTopAppBar(
-                title = pageTitle,
-                color = Color.Transparent,
-                navigationIcon = {
-                    if (page != PAGE_HOME) {
-                        BackNavigationIcon { page = PAGE_HOME }
-                    }
-                },
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                // padding 必须排在 verticalScroll 前面（v2.0.33
-                // 修顶部重叠）：反过来写时顶栏 inset 是滚动内容
-                // 的一部分，一滚动就被卷走，列表行会滑到状态
-                // 栏/顶栏底下与标题、时间重叠（.32 选卡页截图
-                // 实证）；先 padding 则视口本身被 inset 框住，
-                // 内容永远不进顶栏区域。
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState()),
-        ) {
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-            ) {
-                when (page) {
+    // 页面骨架（v2.0.44 按规范 §1/§6.6 重构，此前是规范之前的
+    // 旧样：导航条未沉浸、没有顶栏渐进模糊）：
+    // - enableEdgeToEdge 后内容铺满全窗，滚动列不再预先吃掉
+    //   顶栏 inset——顶部留白改成滚动内容里的第一截 Spacer，
+    //   内容可以滚到顶栏之下，由渐进模糊带接管（v2.0.33 的
+    //   「padding 排在 scroll 前」是旧骨架里防重叠的办法，新
+    //   骨架下重叠正是 §6.6 要的形态、靠模糊带分层，不再回退）。
+    // - 滚动列同时是两路采样源：hazeSource 喂顶栏渐进模糊带，
+    //   layerBackdrop 喂顶栏玻璃返回钮；带与钮都画在内容之外，
+    //   采样不含任何玻璃层本身（§6.2 红线）。
+    // - 页底留白 = 导航 inset + 24dp（§2，无悬浮底栏）。
+    val scrollState = rememberScrollState()
+    val hazeState = rememberHazeState()
+    val contentBackdrop = rememberLayerBackdrop()
+    CompositionLocalProvider(LocalContentBackdrop provides contentBackdrop) {
+        Scaffold(
+            containerColor = MiuixTheme.colorScheme.background,
+            topBar = {
+                SmallTopAppBar(
+                    title = pageTitle,
+                    color = Color.Transparent,
+                    navigationIcon = {
+                        if (page != PAGE_HOME) {
+                            GlassBackButton { page = PAGE_HOME }
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            val density = LocalDensity.current
+            val topClearance = innerPadding.calculateTopPadding()
+            val statusBarHeight =
+                WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val navBarHeight =
+                WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            // 渐显距离 = 标题区高度（带高减状态栏）：滚过一个
+            // 标题区，带到满强度；静止时进度 0、带整层不挂载。
+            val fadePx = with(density) {
+                (topClearance - statusBarHeight).toPx().coerceAtLeast(1f)
+            }
+            val bandProgress = (scrollState.value / fadePx).coerceIn(0f, 1f)
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MiuixTheme.colorScheme.background)
+                        .hazeSource(hazeState)
+                        .layerBackdrop(contentBackdrop)
+                        .verticalScroll(scrollState),
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        // 关于页背景一整面（规范 §8）：主色渐变从
+                        // 顶栏区铺到头部面板之下，与渐进模糊带衔
+                        // 接，不在顶栏下缘留横向分界。
+                        if (page == PAGE_ABOUT_APP) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(topClearance + 320.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                MiuixTheme.colorScheme.primary
+                                                    .copy(alpha = 0.16f),
+                                                MiuixTheme.colorScheme.background
+                                                    .copy(alpha = 0f),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.height(topClearance))
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            ) {
+                                when (page) {
                     PAGE_THEMES -> {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(vertical = 4.dp),
                         ) {
                             Column {
@@ -635,7 +752,7 @@ private fun SettingsScreen() {
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clickable { selectTheme(theme.id) }
-                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
@@ -652,14 +769,22 @@ private fun SettingsScreen() {
                                                 )
                                             }
                                         }
-                                        Text(
-                                            "删除",
-                                            fontSize = 13.sp,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                        // 删除（规范 §4/§7）：独立按钮、
+                                        // 红字、触控高 40dp，不埋进行里
+                                        // 做小字链接。
+                                        Box(
                                             modifier = Modifier
+                                                .height(40.dp)
                                                 .clickable { deleteTheme(theme.id) }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
+                                                .padding(horizontal = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                "删除",
+                                                fontSize = 13.sp,
+                                                color = MiuixTheme.colorScheme.error,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -675,7 +800,7 @@ private fun SettingsScreen() {
                             )
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 20.dp,
+                                cornerRadius = 16.dp,
                                 insideMargin = PaddingValues(16.dp),
                             ) {
                                 Column {
@@ -689,22 +814,32 @@ private fun SettingsScreen() {
                                             color = MiuixTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        Text(
-                                            "上一套",
-                                            fontSize = 14.sp,
-                                            color = MiuixTheme.colorScheme.primary,
+                                        Box(
                                             modifier = Modifier
+                                                .height(44.dp)
                                                 .clickable { cycleStyle(-1) }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
-                                        Text(
-                                            "下一套",
-                                            fontSize = 14.sp,
-                                            color = MiuixTheme.colorScheme.primary,
+                                                .padding(horizontal = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                "上一套",
+                                                fontSize = 14.sp,
+                                                color = MiuixTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        Box(
                                             modifier = Modifier
+                                                .height(44.dp)
                                                 .clickable { cycleStyle(1) }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
+                                                .padding(horizontal = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                "下一套",
+                                                fontSize = 14.sp,
+                                                color = MiuixTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                     Text(
                                         "这类主题自带多套时钟样式：在通知中心直接点时钟也能循环切换，切换结果按主题各记各的、不会丢。",
@@ -720,7 +855,7 @@ private fun SettingsScreen() {
                     PAGE_POSITION -> {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(16.dp),
                         ) {
                             Column {
@@ -762,7 +897,7 @@ private fun SettingsScreen() {
                         )
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                         ) {
                             SuperSwitch(
@@ -802,7 +937,7 @@ private fun SettingsScreen() {
                         )
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(vertical = 4.dp),
                         ) {
                             Column {
@@ -822,7 +957,7 @@ private fun SettingsScreen() {
                     PAGE_CARD -> {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                         ) {
                             Column {
@@ -863,19 +998,24 @@ private fun SettingsScreen() {
                                 modifier = Modifier.weight(1f),
                             )
                             if (cardQuery.isNotEmpty()) {
-                                Text(
-                                    "清除",
-                                    fontSize = 14.sp,
-                                    color = MiuixTheme.colorScheme.primary,
+                                Box(
                                     modifier = Modifier
+                                        .height(44.dp)
                                         .clickable { cardQuery = "" }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                )
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "清除",
+                                        fontSize = 14.sp,
+                                        color = MiuixTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                         }
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(vertical = 4.dp),
                         ) {
                             Column {
@@ -1014,7 +1154,7 @@ private fun SettingsScreen() {
                     PAGE_FONTSIZE -> {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(16.dp),
                         ) {
                             Column {
@@ -1046,7 +1186,7 @@ private fun SettingsScreen() {
                     PAGE_ABOUT -> {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(16.dp),
                         ) {
                             Column {
@@ -1077,6 +1217,180 @@ private fun SettingsScreen() {
                         }
                     }
 
+                    PAGE_ABOUT_APP -> {
+                        // 关于页（规范 §8，v2.0.44 新设）：头部玻璃
+                        // 面板托图标 + 应用名 + 版本行 + 检查更新主
+                        // 按钮，其后版本卡 → 简介卡 → 项目卡 → 页脚。
+                        // 头部面板是本页唯一玻璃大件：它坐在内容采
+                        // 样层之内、真采样会采到自己，按 §6.2 走非
+                        // 采样磨砂质感（磨砂填充 + 高光描边）。
+                        val scheme = MiuixTheme.colorScheme
+                        val appIcon = remember {
+                            try {
+                                drawableToBitmap(
+                                    context.packageManager
+                                        .getApplicationIcon(context.packageName),
+                                    232,
+                                )
+                            } catch (t: Throwable) {
+                                null
+                            }
+                        }
+                        val panelShape = RoundedCornerShape(16.dp)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(92.dp)
+                                .clip(panelShape)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            scheme.surfaceContainer
+                                                .copy(alpha = 0.55f),
+                                            scheme.surfaceContainer
+                                                .copy(alpha = 0.78f),
+                                        ),
+                                    ),
+                                )
+                                .border(
+                                    1.dp,
+                                    Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.35f),
+                                            Color.White.copy(alpha = 0.08f),
+                                        ),
+                                    ),
+                                    panelShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (appIcon != null) {
+                                Image(
+                                    bitmap = appIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(58.dp)
+                                        .clip(RoundedCornerShape(14.dp)),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                "通知中心主题",
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onBackground,
+                                modifier = Modifier.padding(top = 14.dp),
+                            )
+                            Text(
+                                "版本 ${BuildConfig.VERSION_NAME} " +
+                                    "(${BuildConfig.VERSION_CODE})",
+                                fontSize = 14.sp,
+                                color = scheme.onSurfaceVariantSummary,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                            Button(
+                                onClick = { checkUpdate() },
+                                enabled = !checkingUpdate,
+                                modifier = Modifier
+                                    .padding(top = 16.dp)
+                                    .width(200.dp)
+                                    .height(48.dp),
+                                cornerRadius = 24.dp,
+                                colors = ButtonDefaults.buttonColors(
+                                    color = scheme.primary,
+                                    contentColor = scheme.onPrimary,
+                                ),
+                            ) {
+                                Text(
+                                    if (checkingUpdate) "正在检查…" else "检查更新",
+                                    fontSize = 15.sp,
+                                    color = scheme.onPrimary,
+                                )
+                            }
+                            if (updateStatus.isNotEmpty()) {
+                                Text(
+                                    updateStatus,
+                                    fontSize = 13.sp,
+                                    color = scheme.onSurfaceVariantSummary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                        }
+                        SmallTitle(
+                            text = "版本",
+                            insideMargin = PaddingValues(start = 4.dp, top = 24.dp),
+                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 16.dp,
+                            insideMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Column {
+                                AboutInfoRow(
+                                    "版本名",
+                                    "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                )
+                                AboutInfoRow(
+                                    "系统",
+                                    "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）",
+                                )
+                            }
+                        }
+                        SmallTitle(
+                            text = "简介",
+                            insideMargin = PaddingValues(start = 4.dp, top = 16.dp),
+                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 16.dp,
+                            insideMargin = PaddingValues(16.dp),
+                        ) {
+                            Text(
+                                "在通知中心顶部以覆盖层渲染荣耀锁屏主题样式：导入 .hnt / .hwt 主题包即可切换时钟样式，也可改用头部卡片、隐藏运营商文字。覆盖层出任何问题都会自动卸下、恢复系统原头部。",
+                                fontSize = 14.sp,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                        }
+                        SmallTitle(
+                            text = "项目",
+                            insideMargin = PaddingValues(start = 4.dp, top = 16.dp),
+                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 16.dp,
+                            insideMargin = PaddingValues(vertical = 4.dp),
+                        ) {
+                            SuperArrow(
+                                title = "项目地址",
+                                summary = "github.com/Yuxiximyxx/HonorShadeClock",
+                                onClick = { openRepo() },
+                            )
+                        }
+                        Text(
+                            "通知中心主题 — 把荣耀锁屏主题样式渲染进通知中心",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 24.dp),
+                        )
+                        Text(
+                            "Copyright © 2026 Yuxiximyxx",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                        )
+                    }
+
                     else -> {
                         // 主页：版本说明卡 + SuperArrow 入口列 +
                         // 常显的系统界面（重启按钮，动作行不藏进
@@ -1087,7 +1401,7 @@ private fun SettingsScreen() {
                         )
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(16.dp),
                         ) {
                             Column {
@@ -1110,7 +1424,7 @@ private fun SettingsScreen() {
                         )
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(vertical = 4.dp),
                         ) {
                             Column {
@@ -1150,6 +1464,11 @@ private fun SettingsScreen() {
                                     summary = "使用说明与注意事项",
                                     onClick = { page = PAGE_ABOUT },
                                 )
+                                SuperArrow(
+                                    title = "关于",
+                                    summary = "版本 ${BuildConfig.VERSION_NAME} · 检查更新与项目地址",
+                                    onClick = { page = PAGE_ABOUT_APP },
+                                )
                             }
                         }
                         SmallTitle(
@@ -1158,7 +1477,7 @@ private fun SettingsScreen() {
                         )
                         Card(
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 16.dp,
                             insideMargin = PaddingValues(vertical = 4.dp),
                         ) {
                             Column {
@@ -1178,9 +1497,49 @@ private fun SettingsScreen() {
                             }
                         }
                     }
+                                }
+                            }
+                        }
+                    }
+                    // 页底留白（规范 §2）：导航 inset + 24dp，
+                    // 滚到底内容完整露出、不被导航条遮。
+                    Spacer(Modifier.height(navBarHeight + 24.dp))
+                }
+                // 顶栏渐进模糊带（§6.6）：画在内容之上、Scaffold
+                // 顶栏（标题+玻璃钮）之下；静止时不挂载。
+                if (scrollState.value > 0) {
+                    TopProgressiveBlurBand(
+                        height = topClearance,
+                        progress = bandProgress,
+                        hazeState = hazeState,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
                 }
             }
         }
+    }
+}
+
+/** 关于页「版本」卡的信息行：左标签 + 右值，行高约 48dp。 */
+@Composable
+private fun AboutInfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            fontSize = 15.sp,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            value,
+            fontSize = 14.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
     }
 }
 

@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.43-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.44-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.43-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.44-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,64 +68,62 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.43
-          name: HonorShadeClock 2.0.43 — 点击切换型主题修通：多套时钟样式可应用、可点击循环切换
+          tag_name: v2.0.44
+          name: HonorShadeClock 2.0.44 — 去掉主题自带选择面板 + 设置页按设计规范全面过一遍
           body: |
-            ## HonorShadeClock 2.0.43
+            ## HonorShadeClock 2.0.44
 
-            新功能（先在独立版做、验通后再合进魔
-            方）：修「点击切换时钟」类主题应用不
-            成功的问题——这类主题自带几套时钟样
-            式、靠点击在之间切换（样本主题有 6
-            套）。带独立开关切换的另一类主题不在
-            本版范围。时钟头部、卡片、运营商隐藏
-            等既有定版行为一律没动。
+            两件事：
 
-            根因（两层）：
-            1. 引擎表达式子集不认布尔字面量：这
-            类主题把每套样式的全部时钟内容包在
-            <Group visibility="true"> 里，而求值
-            器把裸标识符 true 当变量名解析、查无
-            此变量恒为 0，整组被判不可见——主题
-            选中了、戳记也写了，下拉却一套时钟
-            都画不出来，看上去就是应用不成功。
-            2. 样式状态根本没建起来：切换变量
-            （如 timeVisibilityMode）只由锁屏按
-            钮的 VariableCommand 写、manifest 里
-            没有 Var 声明，引擎又整体跳过 Button
-            子树——没有样式组识别、没有当前序号
-            状态、没有落盘，修好第 1 层也只会永
-            远停在第一套。
+            1. 通知中心里去掉主题自带的选择面板。
+            v2.0.43 修通点击切换型主题后，主题自带
+            的那张「锁屏样式」选择面板（底图 + 六张
+            样式缩略图）也被原样画进了通知中心。
+            本版渲染时整组不画：识别口径是可视树里
+            ≥2 张 select<数字>.png 缩略图所在的面板
+            子树（样本据此定位到由 #controlVisibility
+            控制的面板组），连它的显隐变量都不求
+            值。时钟本体、天气等锁屏内容不受影响；
+            样式切换只留两处入口——通知中心点时钟
+            轮换、设置页「时钟样式」一节。
 
-            改法：
-            1. 表达式求值器认 true/false 字面量
-            （visibility="true" 的组恢复可见），
-            这类主题先能正常应用、画出第一套。
-            2. 解析期识别样式组：同级 Group 的
-            visibility 恰为 eq(#变量, 整数常量)
-            且共用同一变量、常量互异的，认作一
-            套可切换样式（样本识别出 6 套）。
-            3. 当前序号按主题各记各的落盘（与戳
-            记同目录的 style-<主题>.txt，下拉侧
-            与设置侧共用同一份），渲染时换算成
-            该套的常量喂给索引变量。
-            4. 通知中心点时钟即可循环切到下一
-            套：点按判定带位移/时长门槛，下拉与
-            滑动手势不会误触；没有多套样式的主
-            题触摸行为与此前完全一致。头部卡片
-            模式下不触发（时钟簇没显示）。
-            5. 设置页「主题管理」里，当前主题是
-            这类主题时多出一节「时钟样式」：显
-            示当前第几套/共几套，带上一套/下一
-            套，与下拉点击写同一份落盘值。
+            2. 设置 App 按《软件标准布局规范》全面
+            过一遍（此前只落了 v2.0.43 新增的一节，
+            本体还是规范之前的旧样）：
+            - 全沉浸：enableEdgeToEdge，状态栏与导
+              航条都透明、内容按 insets 让位，导航
+              条不再露实色带；
+            - 顶栏渐进模糊（§6.6）：内容可滚到顶
+              栏之下，模糊带高 = 状态栏 + 标题区、
+              带内 1→0 走完带外为零，强度由滚动驱
+              动（静止全透明、滚上去渐显，与星际
+              0.5.32 同口径）；
+            - 顶栏返回钮换成 Kyant 采样液态玻璃圆
+              钮（48dp，透镜/高光/形变与全家药丸
+              同一玻璃语言，图标独立静止层）；
+            - 卡片圆角全应用统一 16dp（原 20dp）、
+              表面色统一走主题令牌；
+            - 行内文字钮触控补齐：主题行约 48dp、
+              上一套/下一套与清除 44dp、删除改红字
+              独立按钮（40dp）；
+            - 页底留白改导航 inset + 24dp；
+            - 新增「关于」页（§8 范式）：玻璃头部
+              面板 + 应用名 + 版本行 + 检查更新主
+              按钮（200×48dp，直连本仓库 GitHub
+              Releases）、版本卡、简介卡、项目卡、
+              页脚。
 
-            真机验法（用样本主题）：导入并选中
-            → 下拉通知中心应画出第一套时钟（不
-            再是一片空）→ 点时钟一下切到第二套，
-            反复点循环 → 切到别的主题再切回来，
-            序号还是离开时那套 → 设置页主题管
-            理里能看到「时钟样式」一节且序号一
-            致。日志搜 style：加载时有 "theme has
-            N switchable clock style(s)"、点按时
-            有 "clock style cycled by tap"。
+            引擎红线未动：v2.0.43 的布尔字面量求
+            值、样式组识别、点按轮换、序号落盘全
+            部保留；小模块默认关、门控优先级、充
+            电组口径、AAA/云镜数据均未碰。
+
+            真机验法：导入并选中样本主题 → 下拉通
+            知中心应只有时钟本体、不再有「锁屏样
+            式」面板浮在下面，点时钟仍可轮换 6 套；
+            设置页各页上下滚动时内容应从顶栏下滚
+            过、模糊渐显、滚回顶部完全消失，底部
+            导航条区域应是页面底色延伸、无实色
+            带；日志搜 panel 应有 "style-select
+            panel suppressed" 一行。
           files: dist/*.apk

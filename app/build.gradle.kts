@@ -24,8 +24,8 @@ android {
         applicationId = "io.github.yuxiximyxx.shadeclock"
         minSdk = 34   // Android 14 (MagicOS 8 起，与 MagicPods 一致)
         targetSdk = 35
-        versionCode = 52
-        versionName = "2.0.43"
+        versionCode = 53
+        versionName = "2.0.44"
     }
 
     signingConfigs {
@@ -200,4 +200,13 @@ dependencies {
     // Miuix UI（MIUIX 统一风格）：工具链与 MagicPods v2.11 一致
     implementation("top.yukonga.miuix.kmp:miuix:0.8.8")
     implementation("top.yukonga.miuix.kmp:miuix-icons:0.8.8")
+
+    // 顶栏规范化（v2.0.44）：haze 做 §6.6 渐进模糊带（与星际
+    // 0.5.32 同一版本 1.7.3）；Kyant backdrop 做顶栏玻璃返回钮
+    // （2.0.1 + shapes 1.2.1，与全家药丸同一玻璃库）。backdrop
+    // 的 AAR metadata 声明 minCompileSdk=37、本工程 compileSdk
+    // 36，靠下方已关掉的 CheckAarMetadataTask 放行（虎扑同款）。
+    implementation("dev.chrisbanes.haze:haze:1.7.3")
+    implementation("io.github.kyant0:backdrop:2.0.1")
+    implementation("io.github.kyant0:shapes:1.2.1")
 }
