@@ -90,6 +90,28 @@ class EvalContext(
         // 后再喂（(dow+5)%7)+1：周日 1→7、周一 2→1、周四 5→4
         val dowRaw = cal.get(Calendar.DAY_OF_WEEK)
         val dow = if (env.weekdayMondayStart) (dowRaw + 5) % 7 + 1 else dowRaw
+        // #system.time.hour1/hour2/min1/min2（v2.0.49）：黄历主题
+        // 主时钟的 textExp 与数字图 srcid 用它拼四位数字。此前
+        // 不在 builtins、未知变量恒 0，四位数字全错。
+        // 喂字符串（数字字符），类型口径见 builtins 处注。
+        // 时制口径：跟随系统 24 小时设置（与 #time_format 同源，
+        // v2.0.45）：24 小时制取 HOUR_OF_DAY（0-23），12 小时
+        // 制取 12 小时值（1-12，与 formatDate 的 hh 同口径）。
+        // 锁屏主时钟本就按系统时制显示；若固定 24 小时，12 小
+        // 时制用户的锁屏时钟会与系统显示不一致。主题原文未声
+        // 明时制，此条为反推口径、存不确定度。
+        val dispHour = if (env.is24HourFormat) {
+            cal.get(Calendar.HOUR_OF_DAY)
+        } else {
+            val h12 = cal.get(Calendar.HOUR)
+            if (h12 == 0) 12 else h12
+        }
+        // #lunarMonth/#lunarDay（v2.0.49）：ICU ChineseCalendar
+        // 农历换算，与 formatDate 的农历通道（v2.0.47）同源
+        // （icuLunar，失败为 null→0，fail-open）。黄历主题用
+        // eq(#lunarMonth,12)*eq(#lunarDay,29) 等控制节日文案
+        // 显隐，此前不在 builtins、恒 0，节日文案永不显示。
+        val lunarNow = runCatching { ThemeRenderer.icuLunar(cal) }.getOrNull()
         builtins = mapOf(
             "hour24" to EVal.Num(cal.get(Calendar.HOUR_OF_DAY).toDouble()),
             "hour" to EVal.Num(cal.get(Calendar.HOUR).toDouble()),
@@ -107,6 +129,21 @@ class EvalContext(
             // #time_format（v2.0.45）：0=12 小时制、1=24 小
             // 时制，值来自 env（系统设置），见 RenderEnv。
             "time_format" to EVal.Num(if (env.is24HourFormat) 1.0 else 0.0),
+            // #system.time.*（v2.0.49）：见 init 的时制口径注。
+            // 喂字符串：它们是数字字符——主题在 textExp 里用
+            // + 拼接（hour1+hour2+':'+…）。Expr 的 + 遇双数
+            // 值做加法（0+9=9），喂数字会把「09:30」拼成
+            // 「9:30」；喂字符串则按原样拼接。srcid 一侧不
+            // 受影响（resolveImagePath 对字符串型 srcid 按
+            // 原文拼后缀；算术用时 EVal.Str.asNum 照常解析）。
+            "system.time.hour1" to EVal.Str((dispHour / 10).toString()),
+            "system.time.hour2" to EVal.Str((dispHour % 10).toString()),
+            "system.time.min1" to EVal.Str((cal.get(Calendar.MINUTE) / 10).toString()),
+            "system.time.min2" to EVal.Str((cal.get(Calendar.MINUTE) % 10).toString()),
+            // #lunarMonth/#lunarDay（v2.0.49）：见 init 的 ICU
+            // 通道注（农历月 1-12、日 1-30）。
+            "lunarMonth" to EVal.Num(lunarNow?.month?.toDouble() ?: 0.0),
+            "lunarDay" to EVal.Num(lunarNow?.day?.toDouble() ?: 0.0),
             "minute" to EVal.Num(cal.get(Calendar.MINUTE).toDouble()),
             "second" to EVal.Num(cal.get(Calendar.SECOND).toDouble()),
             "year" to EVal.Num(cal.get(Calendar.YEAR).toDouble()),
@@ -1260,7 +1297,8 @@ class ThemeRenderer(private val log: (String) -> Unit) {
          * hh 按 Java 惯例为 12 小时制（01-12）。
          * 农历（v2.0.47）：N/NN/NNN/NNNN（农历月/干支月/月日全名）、
          * e/ee（农历日名/干支日）、t（当日节气），口径见 LunarCalendar。
-         * Y/YY 为干支年（v2.0.48），同见 LunarCalendar 的定案注。
+         * Y/YY 为干支年（v2.0.48），A/AA 为生肖（v2.0.49），
+         * 同见 LunarCalendar 的定案注。
          */
         fun formatDate(format: String, cal: Calendar): String {
             val year = cal.get(Calendar.YEAR)
@@ -1281,9 +1319,12 @@ class ThemeRenderer(private val log: (String) -> Unit) {
             val localDate = LocalDate.of(year, month, day)
             // 农历换算（v2.0.47）：format 含 N/e 时才走 ICU；
             // 失败为 null，对应字母按字面直通（fail-open）。
-            // v2.0.48 起 Y（干支年）同走这条通道。
+            // v2.0.48 起 Y（干支年）、v2.0.49 起 A（生肖）同走
+            // 这条通道。
             val lunar: LunarDate? by lazy {
-                if (format.contains('N') || format.contains('e') || format.contains('Y')) {
+                if (format.contains('N') || format.contains('e') ||
+                    format.contains('Y') || format.contains('A')
+                ) {
                     runCatching { icuLunar(cal) }.getOrNull()
                 } else {
                     null
@@ -1347,6 +1388,20 @@ class ThemeRenderer(private val log: (String) -> Unit) {
                         }
                         i += n
                     }
+                    // 生肖 A（v2.0.49）：整段 run 一次消费，个数不
+                    // 分级（A/AA 同为生肖）；农历不可用时按字面直
+                    // 通（fail-open，与 Y/N 同口径）。
+                    format[i] == 'A' -> {
+                        var n = 0
+                        while (i + n < format.length && format[i + n] == 'A') n++
+                        val lu = lunar
+                        if (lu == null) {
+                            sb.append("A".repeat(n))
+                        } else {
+                            sb.append(LunarCalendar.zodiacAnimal(lu))
+                        }
+                        i += n
+                    }
                     format[i] == 'M' -> { sb.append(month); i++ }
                     format[i] == 'd' -> { sb.append(day); i++ }
                     format[i] == 'H' -> { sb.append(hour24); i++ }
@@ -1383,8 +1438,10 @@ class ThemeRenderer(private val log: (String) -> Unit) {
          * （API 24 起的公开框架 API，本模块 minSdk 34 可用），
          * 历法数据由系统维护、本模块不自带农历表。ICU 的
          * MONTH 为 0 起、闰月看 IS_LEAP_MONTH 字段。
+         * internal：EvalContext 的 #lunarMonth/#lunarDay 内置
+         * 变量（v2.0.49）复用同一通道，不另写第二份换算。
          */
-        private fun icuLunar(cal: Calendar): LunarDate {
+        internal fun icuLunar(cal: Calendar): LunarDate {
             val cc = android.icu.util.ChineseCalendar()
             cc.timeZone = android.icu.util.TimeZone.getTimeZone(cal.timeZone.id)
             cc.timeInMillis = cal.timeInMillis

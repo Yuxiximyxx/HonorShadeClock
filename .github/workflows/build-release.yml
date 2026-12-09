@@ -50,13 +50,13 @@ jobs:
           mkdir -p dist
           SRC=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "release apk: $SRC"
-          cp "$SRC" dist/HonorShadeClock-2.0.48-release.apk
+          cp "$SRC" dist/HonorShadeClock-2.0.49-release.apk
           ls -lh dist
 
       - name: Verify signature
         run: |
           SDK=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.48-release.apk
+          "$SDK/apksigner" verify --print-certs dist/HonorShadeClock-2.0.49-release.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -68,77 +68,79 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.48
-          name: HonorShadeClock 2.0.48 — A26 主题：干支年 YY + Time 字距 space
+          tag_name: v2.0.49
+          name: HonorShadeClock 2.0.49 — 黄历主题：时钟数字变量 + 生肖 A + 农历月日变量
           body: |
-            ## HonorShadeClock 2.0.48
+            ## HonorShadeClock 2.0.49
 
-            修 A26 主题两处显示问题：日期行的 YY 原样
-            印出、时钟数字间距太小。纯引擎改动，无 UI
-            落点。
+            修黄历主题三处显示缺口：大时钟四位数字全错、
+            日期行印出 AA、节日文案永不显示。纯引擎改动，
+            无 UI 落点。
 
-            一、YY = 干支年
-            A26 日期 format="M月d日EE·YY年NNNN"，真机
-            渲染成「12月9日周三·YY年NNNN」——NNNN 已
-            在 v2.0.47 解决，剩 YY 没接。此行没有单独
-            查到原始格式表条文，按 v2.0.47 同一证据标
-            准定案：同族里 NN=干支月、ee=干支日，年位
-            对应项只能是干支年；两款真实主题互证——
-            A26 的「YY年NNNN」与黄历主题的「YYAA年」
-            （与 NNNN 上下成行、AA 按并列位读作生肖）
-            都只有读作干支年才成句（「丙午年冬月初
-            一」）；读公历年后两位则成「26年冬月初
-            一」，公历数字与农历月日混排不成口径，且
-            公历年已有小写 yyyy。故按干支年实现，此
-            条存不确定度。
-            实现复用 v2.0.47 通道：干支序由 ICU
-            ChineseCalendar 的 YEAR（六十甲子循环年）
-            推出，年界跟农历年（春节换年）走、与
-            NNNN 同源；floorMod(year-1, 60) 取序，循
-            环年与扩展年两种 ICU 表示代入同果。注意
-            与干支月内部的立春界年干是两套口径（黄
-            历纪年 vs 四柱推月），未混改。
+            一、#system.time.hour1/hour2/min1/min2
+            黄历主题主时钟的 textExp 与数字图 srcid 用它
+            拼四位数字，引擎此前没有这四个内置变量、未知
+            变量恒 0，四位全错。现补齐。
+            时制口径：跟随系统 24 小时设置（与
+            #time_format 同源）：24 小时制取
+            HOUR_OF_DAY（0-23），12 小时制取 12 小时值
+            （1-12，与 formatDate 的 hh 同口径）。主题
+            原文未声明时制，此条为反推口径、存不确定度。
+            类型口径：喂字符串（数字字符）。主题在
+            textExp 里用 + 拼接；Expr 的 + 遇双数值做
+            加法，喂数字会把「09:30」拼成「9:30」。
+            srcid 一侧不受影响（字符串型 srcid 按原文
+            拼后缀）。
 
-            二、Time 的 space 字距
-            A26 三套样式都是 <Time src="sj3/c.png"
-            space="30" />（三套同位、样式切换），引擎
-            此前没读 space，真机数字紧贴、间距明显小
-            于锁屏原样。现按 MAML 口径接入：space 为
-            主题 1080 基准单位的字距，插在每对相邻字
-            形之间（数字-数字、数字-冒号都算），末尾
-            不加；总宽把 space 一并算入，align=center
-            的居中点不漂移。没写 space 的存量主题
-            space=0，排版逐字不变。
+            二、formatDate 的 'A' = 生肖
+            「YYAA年」此前只接了 YY（干支年，v2.0.48），
+            A 没分支、按字面印出。今天渲染为「丙午马
+            年」。AA=生肖是既有反推口径（非官方条文），
+            与 LunarCalendar 的定案注一致；农历不可用
+            时按字面直通（fail-open）。
 
-            离线验算（真实 LunarCalendar + formatDate
-            编译运行，ICU 以等值替身供农历，数据由
-            lunardate 生成、与 sxtwl 双源 spot-check
-            一致）：
-            - 干支年：循环 43/42/41/1/60 → 丙午/乙巳/
-              甲辰/甲子/癸亥；扩展 4723/4722/4721 →
-              丙午/乙巳/甲辰，全对；
-            - A26 整串：2026-12-09 渲染为「12月9日
-              周三·丙午年冬月初一」；春节边界 2026-
-              02-16 → 乙巳、02-17 → 丙午；
-            - 回归：yyyy-MM-dd EE、Bubblegum 的
-              MMM,EEE dd、补全计划的（NNNNt）、N、
-              NN、e 输出与 v2.0.47 逐字一致；
-            - Time 步进（sj3：cellW=198、dotW=62、
-              space=30）：总宽 854 → 974，字形左缘
-              0/228/456/548/776、右缘恰 974，居中
-              对称；sj4 总宽 831、sj5 总宽 811；
-              space=0 时总宽与步进和旧公式逐字
-              一致。
+            三、#lunarMonth/#lunarDay
+            节日文案靠 eq(#lunarMonth,12)*eq(#lunarDay,29)
+            等显隐，此前两个变量不在内置表、恒 0，四处
+            节日文案（除夕/龙抬头/七夕/中元）永不显示。
+            现由 ICU ChineseCalendar 农历换算喂值，与
+            v2.0.47 农历通道同源。
 
-            红线未动：v2.0.43–47 全部成果不回退；既
-            有 format 字母与农历输出逐字不变；小模
-            块默认关、门控优先级、充电组
-            batteryState 恒 0 未动。
+            离线验算（真实 LunarCalendar + formatDate +
+            EvalContext 编译运行，ICU 以等值替身供农历，
+            万年历多源核对）：
+            - 今天 2026-12-09：农历冬月初一、丙午年、
+              丁巳日、庚子月，与权威黄历一致；「YYAA年」
+              →「丙午马年」，「NNNN」→「冬月初一」，
+              A26 整串「12月9日周三·丙午年冬月初一」；
+            - 干支年/生肖锚点：循环 43/42/41/1/60 →
+              丙午马/乙巳蛇/甲辰龙/甲子鼠/癸亥猪；扩展
+              4723 → 丙午马，全对；春节边界 02-16 乙巳 /
+              02-17 丙午；
+            - 时钟 textExp：09:30→「09:30:45」（24h/12h
+              同）；15:30→24h「15:30」、12h「03:30」；
+              00:30→24h「00:30」、12h「12:30」；23:59→
+              「23:59」；
+            - 节日显隐：今天四处全 0（无节日）；替身农
+              历置腊月廿九/二月初二/七月初七/七月十五
+              时对应文案判据为 1；
+            - 回归：补全计划「（NNNNt）」、Bubblegum
+              「Dec,Wed 09」、公历「yyyy-MM-dd EE」输
+              出与既往逐字一致。
+            注：主题 textExp 末尾的 #second 是既有数字
+            变量、不补零，秒个位时显示如 15:30:7——这
+            是主题原文写法与既有 #second 口径，本版未
+            动。
 
-            真机验法：导入 A26 → 选中 → 下拉通知中
-            心：日期行应成完整一行「12月9日周三·丙
-            午年冬月初一」（2026-12-09 当天），时钟
-            数字间距与锁屏原样接近、不再紧贴；三套
-            样式点按轮换后间距同样生效；再切 AAA/
-            云镜确认旧主题排版无变化。
+            红线未动：v2.0.43–48 全部成果不回退；动画
+            与交互层（透明度/位移动画、按钮、雪效）一概
+            未碰；@hour_ch/@dou/@caishen 等次要未定义量
+            仍按现状 0/空处理；小模块默认关、门控优先
+            级、充电组 batteryState 恒 0 未动。
+
+            真机验法：导入黄历主题 → 选中 → 下拉通知中
+            心：大时钟四位数字应为当前真实时间；日期行
+            「丙午马年」下一行「冬月初一」；再切 AAA/
+            云镜/A26 确认旧主题无变化。节日文案当天无
+            节日、今日无法真机验，待对应农历日再看。
           files: dist/*.apk

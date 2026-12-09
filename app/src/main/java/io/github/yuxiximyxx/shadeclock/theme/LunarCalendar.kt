@@ -40,6 +40,10 @@ data class LunarDate(
  *         存不确定度。年界跟 ICU 农历年（春节换年）走，
  *         与 NNNN 同源；与干支月内部用的立春界年干是
  *         两套口径（黄历纪年 vs 四柱推月），不要混改。
+ *  - A/AA 生肖（如 马，v2.0.49）。此行没有单独查到原始
+ *         格式表条文，按同族结构反推：黄历主题「YYAA
+ *         年」里 AA 与干支年并列、只能读作生肖（「丙午
+ *         马年」）；此条存不确定度。
  *
  * 农历月/日/闰月由 ICU ChineseCalendar 换算（系统历法数据），
  * 本文件只负责拼串、干支月日与节气日推算，不含 Android 依赖，
@@ -93,6 +97,22 @@ object LunarCalendar {
     fun ganzhiYear(lunar: LunarDate): String {
         val idx = Math.floorMod(lunar.year - 1, 60)
         return "${STEMS[idx % 10]}${BRANCHES[idx % 12]}"
+    }
+
+    // ---- 生肖（A，v2.0.49） ----
+    // 「AA=生肖」是既有反推口径（非官方条文）：黄历主题的
+    // 「YYAA年」与 A26 的「YY年NNNN」上下成行，AA 与干支年
+    // 并列只能读作生肖（「丙午马年」）。地支序与干支年同源
+    // （子鼠丑牛寅虎卯兔辰龙巳蛇午马未羊申猴酉鸡戌狗亥猪），
+    // 与 ganzhiYear 共用同一 idx。2026 丙午年→马。
+    private val ZODIAC = arrayOf(
+        "鼠", "牛", "虎", "兔", "龙", "蛇",
+        "马", "羊", "猴", "鸡", "狗", "猪",
+    )
+
+    fun zodiacAnimal(lunar: LunarDate): String {
+        val idx = Math.floorMod(lunar.year - 1, 60)
+        return ZODIAC[idx % 12]
     }
 
     // ---- 干支日 ----
